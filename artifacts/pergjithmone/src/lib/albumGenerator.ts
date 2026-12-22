@@ -29,6 +29,7 @@ import {
   narrativesFor,
   type NarrativePiece,
 } from './albumNarratives';
+import { resolveTopic, type ResolvedTopic, type TopicVibe } from './albumTopics';
 
 function rand(): number {
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
@@ -279,111 +280,108 @@ function findAllowedLayout(id: string): LayoutDef | undefined {
   return LAYOUTS.find((l) => l.id === id && AI_LAYOUT_ALLOW.has(l.id));
 }
 
-function pickFit(
-  preferredIds: string[],
-  budget: number,
-  categoryKey: string,
-  avoidId?: string,
-): LayoutDef | null {
-  if (budget <= 0) return null;
-  for (const id of preferredIds) {
-    if (id === avoidId) continue;
-    const layout = findAllowedLayout(id);
-    if (layout && photoSlotCount(layout) <= budget && photoSlotCount(layout) >= 1) {
-      return layout;
-    }
+/** Which recipe set tells this kind of story best. */
+const VIBE_LAYOUTS: Record<TopicVibe, string> = {
+  coastal: 'Nature',
+  mountain: 'Nature',
+  city: 'Travel',
+  celebration: 'Friendship',
+  calm: 'Portrait',
+};
+
+function permutations(n: number): number[][] {
+  if (n <= 1) return [[0]];
+  return permutations(n - 1).flatMap((p) =>
+    Array.from({ length: n }, (_, i) => [...p.slice(0, i), n - 1, ...p.slice(i)]));
+}
+const PERMUTATIONS = [[], ...[1, 2, 3, 4].map(permutations)];
+
+/**
+ * Match photos to frames by shape (landscape photo → landscape frame).
+ * `order[slot] = photo`; cost ≈ how much of each photo gets cropped away.
+ */
+function bestPhotoFit(
+  layout: LayoutDef,
+  aspects: (number | undefined)[],
+  canvasH: number,
+): { order: number[]; cost: number } | null {
+  const slots = layout.zones.filter((z) => z.type === 'photo');
+  if (!aspects.some(Boolean) || slots.length !== aspects.length || !PERMUTATIONS[slots.length]) return null;
+  const slotAspects = slots.map((z) => (z.w * DESIGN_W) / (z.h * canvasH));
+  let best: { order: number[]; cost: number } | null = null;
+  for (const order of PERMUTATIONS[slots.length]) {
+    const cost = slotAspects.reduce((sum, slot, i) => {
+      const photo = aspects[order[i]];
+      return sum + (photo ? Math.abs(Math.log(slot / photo)) : 0);
+    }, 0) / slots.length;
+    if (!best || cost < best.cost - 1e-9) best = { order, cost };
   }
-  const fits = LAYOUTS.filter((l) => (
-    AI_LAYOUT_ALLOW.has(l.id)
-    && photoSlotCount(l) >= 1
-    && photoSlotCount(l) <= budget
-    && l.id !== avoidId
-  ));
-  if (!fits.length) return null;
-  return pickWeighted(fits, (l) => {
-    const slots = photoSlotCount(l);
-    const bias = CATEGORY_LAYOUT_BIAS[categoryKey]?.[l.category] ?? 1;
-    const size =
-      slots === budget ? 1.45 :
-      slots === 2 ? 1.25 :
-      slots === 1 ? 1.1 :
-      slots === 3 ? 0.95 :
-      0.7;
-    return Math.max(0.05, bias * size);
-  });
+  return best;
 }
 
 /**
  * Choreograph inner pages as opening hero → facing spreads → closer.
- * Reserves at least one photo per remaining page when the count allows.
+ * Every page gets at least one photo when the count allows, and multi-photo
+ * pages are spread evenly through the album instead of bunching at the start.
  */
 function planPageLayouts(
   photoCount: number,
   pageCount: number,
   categoryKey: string,
+  canvasH: number,
+  aspectAt: (storyIndex: number) => number | undefined,
 ): (LayoutDef | null)[] {
   const out: (LayoutDef | null)[] = Array.from({ length: pageCount }, () => null);
-  let left = photoCount;
   if (pageCount <= 0 || photoCount <= 0) return out;
 
   const recipes = SPREAD_RECIPES[categoryKey] ?? SPREAD_RECIPES.Modern;
   const offset = Math.floor(rand() * recipes.length);
+  const layouts = LAYOUTS.filter((l) => AI_LAYOUT_ALLOW.has(l.id) && photoSlotCount(l) >= 1);
+  const totalExtra = Math.max(0, photoCount - pageCount);
+  let used = 0;
 
-  for (let p = 0; p < pageCount; p++) {
-    if (left <= 0) break;
+  for (let p = 0; p < pageCount && used < photoCount; p++) {
+    const left = photoCount - used;
     const pagesAfter = pageCount - p - 1;
-    const reserve = Math.min(pagesAfter, Math.max(0, left - 1));
-    const budget = Math.max(1, left - reserve);
+    const isEdge = p === 0 || p === pageCount - 1;
+    // Extra photos that should already be placed by the end of this page.
+    const dueExtra = Math.ceil((totalExtra * p) / Math.max(1, pageCount - 2)) - (used - p);
+    const paced = p === 0 ? 1 : isEdge ? left : 1 + Math.max(0, dueExtra);
+    const budget = Math.max(1, Math.min(4, paced, left - Math.min(pagesAfter, left - 1)));
     const prevId = p > 0 ? out[p - 1]?.id : undefined;
-    const isFirst = p === 0;
-    const isLast = p === pageCount - 1;
 
-    let preferred: string[];
-    if (isFirst) {
-      preferred = rand() < 0.74 ? ['full', 'bordered-single'] : ['bordered-single', 'full'];
-    } else if (isLast) {
-      preferred = left >= 2
-        ? ['bordered-single', 'full', 'two-h', 'two-v']
-        : ['bordered-single', 'full'];
-    } else {
-      let pair = recipes[(offset + Math.floor((p - 1) / 2)) % recipes.length];
-      if (rand() < 0.32) pair = [pair[1], pair[0]];
-      const side = (p - 1) % 2;
-      const primary = pair[side] ?? pair[0];
-      const secondary = pair[1 - side] ?? pair[0];
-      preferred = [
-        primary === prevId ? secondary : primary,
-        secondary,
-        'two-h',
-        'two-v',
-        'full',
-      ];
-    }
+    let pair = recipes[(offset + Math.floor(Math.max(0, p - 1) / 2)) % recipes.length];
+    if (rand() < 0.32) pair = [pair[1], pair[0]];
+    const side = Math.max(0, p - 1) % 2;
 
-    const layout = pickFit(preferred, budget, categoryKey, prevId);
-    if (!layout) break;
-    out[p] = layout;
-    left -= photoSlotCount(layout);
-  }
-
-  // Leftovers: densify middle pages instead of dumping onto the closer.
-  if (left > 0) {
-    for (let p = 1; p < pageCount - 1 && left > 0; p++) {
-      const current = out[p];
-      const currentSlots = current ? photoSlotCount(current) : 0;
-      const upgraded = pickFit(
-        ['grid4', 'land-2port', 'hero-r', 'hero-l', 'triptych', 'tall-l-2r', 'two-h'],
-        currentSlots + left,
-        categoryKey,
-        out[p - 1]?.id,
+    let best: LayoutDef | null = null;
+    let bestScore = Infinity;
+    for (const layout of layouts) {
+      const slots = photoSlotCount(layout);
+      if (slots > budget || layout.id === prevId) continue;
+      const fit = bestPhotoFit(
+        layout,
+        Array.from({ length: slots }, (_, i) => aspectAt(used + i)),
+        canvasH,
       );
-      if (upgraded && photoSlotCount(upgraded) > currentSlots) {
-        left -= photoSlotCount(upgraded) - currentSlots;
-        out[p] = upgraded;
+      const recipe = isEdge
+        ? (layout.id === 'full' || layout.id === 'bordered-single' ? 0 : 0.6)
+        : layout.id === pair[side] ? 0 : layout.id === pair[1 - side] ? 0.1 : 0.35;
+      const bias = CATEGORY_LAYOUT_BIAS[categoryKey]?.[layout.category] ?? 1;
+      const score = recipe
+        + (fit?.cost ?? 0) * 0.9
+        + (budget - slots) * 0.4
+        - bias * 0.08
+        + rand() * 0.15;
+      if (score < bestScore) {
+        best = layout;
+        bestScore = score;
       }
     }
+    if (!best) break;
+    out[p] = best;
+    used += photoSlotCount(best);
   }
-
   return out;
 }
 
@@ -469,9 +467,15 @@ function looksLikeDemoPersonLine(text: string): boolean {
  * title + year. Empty leftover text nodes are removed so 3D thumbs don't paint
  * overlapping ghost lines.
  */
-function personalizeCoverText(elements: DE[], categoryKey: string, lang: 'sq' | 'en'): DE[] {
+function personalizeCoverText(
+  elements: DE[],
+  categoryKey: string,
+  lang: 'sq' | 'en',
+  topicTitle?: string,
+): DE[] {
   const year = String(new Date().getFullYear());
-  const primary = coverPrimaryTitle(categoryKey, lang);
+  const customTopic = topicTitle || '';
+  const primary = customTopic || coverPrimaryTitle(categoryKey, lang);
   const isTravelish = categoryKey === 'Travel' || categoryKey === 'Locations';
 
   const texts = elements.filter((e) => {
@@ -486,7 +490,9 @@ function personalizeCoverText(elements: DE[], categoryKey: string, lang: 'sq' | 
   const ranked = [...texts].sort((a, b) => (b.fontSize || 0) - (a.fontSize || 0));
   const titleEl = ranked[0];
   const titleRaw = String(titleEl.text || '').trim();
-  const keepPlaceName = isTravelish && looksLikePlaceBanner(titleRaw);
+  // When the user explicitly chose a destination/topic (e.g. "Lefkada"),
+  // replace generic place banners like "PARIS" with their topic.
+  const keepPlaceName = !customTopic && isTravelish && looksLikePlaceBanner(titleRaw);
 
   const yearEl = ranked.find((e) => e !== titleEl && looksLikeYear(String(e.text || '')))
     || ranked.find((e) => {
@@ -510,16 +516,17 @@ function personalizeCoverText(elements: DE[], categoryKey: string, lang: 'sq' | 
 
       if (el === titleEl) {
         if (keepPlaceName) return el; // BARCELONA / PARIS stays
-        if (!looksLikeDemoPersonLine(raw) && !looksLikePlaceBanner(raw) && raw.length <= 22
+        if (!customTopic && !looksLikeDemoPersonLine(raw) && !looksLikePlaceBanner(raw) && raw.length <= 22
           && !isPlaceholderCoverText(raw) && !looksLikeYear(raw)) {
           // Short intentional titles (e.g. "YAY", "DAY ONE") — leave alone.
           if (raw === raw.toUpperCase() && raw.length <= 10) return el;
         }
+        const nextText = looksLikePlaceBanner(raw) ? primary.toUpperCase() : primary;
         let fontSize = titleEl.fontSize || 36;
-        if (raw.length > 0 && primary.length > raw.length + 2) {
-          fontSize = Math.max(22, Math.round(fontSize * (raw.length / primary.length) * 1.15));
+        if (raw.length > 0 && nextText.length > raw.length + 2) {
+          fontSize = Math.max(22, Math.round(fontSize * (raw.length / nextText.length) * 1.15));
         }
-        return { ...el, text: primary, fontSize };
+        return { ...el, text: nextText, fontSize };
       }
 
       if (yearEl && el === yearEl) {
@@ -545,6 +552,7 @@ function prepareCover(
   categoryKey: string,
   lang: 'sq' | 'en',
   side: 'front' | 'back' = 'front',
+  topicTitle?: string,
 ): DE[] {
   const sideEls = side === 'back' ? designBackElements(design) : designFrontElements(design);
   const hasCoverArt = sideEls.some((e) => e.type === 'image' && !!e.src);
@@ -587,7 +595,7 @@ function prepareCover(
 
   const projected = fitDesignToCanvas(source, canvasH);
   const filled = fillPlaceholders(projected, nextPhoto);
-  return personalizeCoverText(filled, categoryKey, lang);
+  return personalizeCoverText(filled, categoryKey, lang, topicTitle);
 }
 
 function coverTitle(
@@ -653,12 +661,14 @@ function buildPhotoCover(
   categoryKey: string,
   lang: 'sq' | 'en',
   variant: 'front' | 'back',
+  topicTitle?: string,
 ): DE[] {
   const tone = CATEGORY_TONES[categoryKey] ?? CATEGORY_TONES.Modern;
   const year = String(new Date().getFullYear());
-  const title = coverTitle(categoryKey, lang, variant);
+  const title = (variant === 'front' && topicTitle) || coverTitle(categoryKey, lang, variant);
   const type = coverTypeface(categoryKey);
-  const titleSize = categoryKey === 'Wedding' ? 44 : categoryKey === 'Travel' || categoryKey === 'Locations' ? 40 : 34;
+  const baseSize = categoryKey === 'Wedding' ? 44 : categoryKey === 'Travel' || categoryKey === 'Locations' ? 40 : 34;
+  const titleSize = title.length > 20 ? Math.round(baseSize * 0.72) : baseSize;
   const els: DE[] = [
     { type: 'background', x: 0, y: 0, w: DESIGN_W, h: canvasH, rotation: 0, bgColor: tone.bg },
   ];
@@ -957,6 +967,7 @@ function elementsForLayout(
   paper: string,
   nextPhoto: () => string | undefined,
   nextCaption?: () => string | undefined,
+  aspectOf?: (url: string) => number | undefined,
 ): DE[] {
   const photoIndexes = layout.zones
     .map((z, i) => ({ z, i, area: z.w * z.h }))
@@ -964,9 +975,21 @@ function elementsForLayout(
     .sort((a, b) => b.area - a.area || a.i - b.i);
 
   const urlByIndex = new Map<number, string>();
-  for (const slot of photoIndexes) {
-    const url = nextPhoto();
-    if (url) urlByIndex.set(slot.i, url);
+  const urls = photoIndexes.map(() => nextPhoto());
+  const fit = aspectOf
+    ? bestPhotoFit(layout, urls.map((u) => (u ? aspectOf(u) : undefined)), canvasH)
+    : null;
+  if (fit) {
+    const zoneOrder = photoIndexes.map((s) => s.i).sort((a, b) => a - b);
+    zoneOrder.forEach((zone, slot) => {
+      const url = urls[fit.order[slot]];
+      if (url) urlByIndex.set(zone, url);
+    });
+  } else {
+    photoIndexes.forEach((slot, i) => {
+      const url = urls[i];
+      if (url) urlByIndex.set(slot.i, url);
+    });
   }
 
   const zoneEls: DE[] = [];
@@ -1023,10 +1046,19 @@ export function generateAlbum(
   lang: 'sq' | 'en',
   bookSize?: { widthCm?: number; heightCm?: number },
   catalogDesigns?: DesignDef[] | null,
+  options?: {
+    topic?: string | null;
+    /** Photo url → width / height, so photos land in frames of their shape. */
+    aspects?: ReadonlyMap<string, number>;
+  },
 ): GeneratedAlbum {
   idCounter = 0;
   const cat = canonicalAlbumCategory(categoryKey) || 'Modern';
-  const pool = shuffle(designsForCategory(cat, catalogDesigns));
+  const topic: ResolvedTopic | null = resolveTopic(options?.topic, lang, cat);
+  const aspectOf = (url: string) => options?.aspects?.get(url);
+  // Never put another destination's landmark on this topic's cover.
+  const pool = shuffle(designsForCategory(cat, catalogDesigns))
+    .filter((d) => !topic || topic.designFit(d) >= 0);
   const canvasH = getCanvasHeight(bookSize?.widthCm, bookSize?.heightCm);
   const { frontUrl, backUrl, story: storyBase } = splitPhotoRoles(photoUrls);
 
@@ -1040,22 +1072,25 @@ export function generateAlbum(
   };
 
   // Always apply admin front + back of the same design template.
+  // If the user typed/picked a destination or mini-category that matches a
+  // cover design name (e.g. "Paris", "Greece", "Santorini"), prefer it.
   let frontDesignId = 'photo-front';
   let backDesignId = 'photo-back';
   let frontCover: EditorElement[];
   let backCover: EditorElement[];
   let backPhotoConsumed = false;
   if (pool.length > 0) {
-    const design = pickWeighted(pool, coverDesignWeight);
+    const matched = topic ? pool.find((d) => topic.designFit(d) === 2) : undefined;
+    const design = matched || pickWeighted(pool, coverDesignWeight);
     frontDesignId = design.id;
     backDesignId = design.id;
     frontCover = withIds(
-      prepareCover(design, canvasH, takeOnce(frontUrl), cat, lang, 'front'),
+      prepareCover(design, canvasH, takeOnce(frontUrl), cat, lang, 'front', topic?.title),
       'cover-front',
     );
     const takeBack = takeOnce(backUrl);
     backCover = withIds(
-      prepareCover(design, canvasH, takeBack, cat, lang, 'back'),
+      prepareCover(design, canvasH, takeBack, cat, lang, 'back', topic?.title),
       'cover-back',
     );
     // Solid full-color backs ignore the reserved photo — return it to the story.
@@ -1063,7 +1098,7 @@ export function generateAlbum(
       (e.type === 'image' || e.type === 'background') && !!e.src && e.src === backUrl,
     );
   } else {
-    frontCover = withIds(buildPhotoCover(canvasH, frontUrl, cat, lang, 'front'), 'cover-front');
+    frontCover = withIds(buildPhotoCover(canvasH, frontUrl, cat, lang, 'front', topic?.title), 'cover-front');
     backCover = withIds(buildPhotoCover(canvasH, backUrl, cat, lang, 'back'), 'cover-back');
     backPhotoConsumed = !!backUrl;
   }
@@ -1093,12 +1128,18 @@ export function generateAlbum(
 
   const safePageCount = Math.max(0, Math.floor(innerPageCount) || 0);
   // Never schedule more dedication pages than unique copy pieces.
-  const narrativePool = shuffle(narrativesFor(cat, lang));
+  // Topic copy leads; the category's general copy fills whatever is left.
+  const narrativePool = [...(topic?.narratives ?? []), ...shuffle(narrativesFor(cat, lang))];
   const narrativeSlots = planNarrativeSlots(safePageCount, narrativePool.length);
   const photoPageCount = Math.max(0, safePageCount - narrativeSlots.size);
-  const plannedPhoto = photoPageCount > 0
-    ? planPageLayouts(story.length, photoPageCount, cat)
-    : [];
+  const layoutCat = topic?.vibe ? VIBE_LAYOUTS[topic.vibe] : cat;
+  const plannedPhoto = planPageLayouts(
+    story.length,
+    photoPageCount,
+    layoutCat,
+    canvasH,
+    (i) => (story[i] ? aspectOf(story[i]) : undefined),
+  );
   const fallbackLayout =
     findAllowedLayout('full')
     || findAllowedLayout('bordered-single')
@@ -1186,6 +1227,7 @@ export function generateAlbum(
         whitePaper,
         nextStoryPhoto,
         hasTextZone ? nextCaption : undefined,
+        aspectOf,
       ),
       `inner-${p}`,
     ));

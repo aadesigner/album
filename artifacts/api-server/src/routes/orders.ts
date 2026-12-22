@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db-tsconfig";
 import {
   ordersTable,
@@ -7,7 +7,7 @@ import {
   bookSizesTable,
   appSettingsTable,
 } from "@workspace/db-tsconfig";
-import { eq, and, gte, count } from "drizzle-orm";
+import { eq, ne, and, gte, desc, count } from "drizzle-orm";
 import { requireAuth } from "../lib/auth";
 import { queueProjectPdfGeneration } from "../lib/generateProjectPdf";
 import { logger } from "../lib/logger";
@@ -18,6 +18,28 @@ import { buildWhatsAppOrderMessage, buildWhatsAppSendUrl } from "../lib/whatsapp
 import { albumPriceBreakdown } from "../lib/albumPricing";
 
 const router: IRouter = Router();
+
+/**
+ * Includes the existing order id, so a customer whose first reply got lost can
+ * still continue to WhatsApp instead of being stuck.
+ */
+async function sendAlreadyOrdered(
+  res: Response,
+  projectId: number,
+  userId: number,
+): Promise<void> {
+  const [existing] = await db
+    .select({ id: ordersTable.id })
+    .from(ordersTable)
+    .where(and(eq(ordersTable.projectId, projectId), eq(ordersTable.userId, userId)))
+    .orderBy(desc(ordersTable.id))
+    .limit(1);
+  res.status(403).json({
+    error: "This album has already been ordered.",
+    code: "ALREADY_ORDERED",
+    orderId: existing?.id ?? null,
+  });
+}
 
 // GET /orders
 router.get("/orders", requireAuth, async (req, res): Promise<void> => {
@@ -78,7 +100,7 @@ router.post("/orders", requireAuth, async (req, res): Promise<void> => {
   }
 
   if (project.status === "ordered") {
-    res.status(403).json({ error: "This album has already been ordered." });
+    await sendAlreadyOrdered(res, projectId, req.user!.id);
     return;
   }
 
@@ -137,6 +159,20 @@ router.post("/orders", requireAuth, async (req, res): Promise<void> => {
   );
 
   const order = await db.transaction(async (tx) => {
+    // Claim the album first: of two simultaneous submits, only one gets a row.
+    const claimed = await tx
+      .update(projectsTable)
+      .set({
+        status: "ordered",
+        pageCount: innerCount,
+        totalPriceLek: priceLek,
+      })
+      .where(
+        and(eq(projectsTable.id, projectId), ne(projectsTable.status, "ordered")),
+      )
+      .returning({ id: projectsTable.id });
+    if (claimed.length === 0) return null;
+
     const [ord] = await tx
       .insert(ordersTable)
       .values({
@@ -147,17 +183,13 @@ router.post("/orders", requireAuth, async (req, res): Promise<void> => {
       })
       .returning();
 
-    await tx
-      .update(projectsTable)
-      .set({
-        status: "ordered",
-        pageCount: innerCount,
-        totalPriceLek: priceLek,
-      })
-      .where(eq(projectsTable.id, projectId));
-
     return ord;
   });
+
+  if (!order) {
+    await sendAlreadyOrdered(res, projectId, req.user!.id);
+    return;
+  }
 
   // Kick off the real print-ready PDF now that the order exists — the admin
   // panel and this route both read the same project.pdfUrl once it's ready.

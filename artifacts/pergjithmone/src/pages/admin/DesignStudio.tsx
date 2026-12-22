@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stage, Layer, Rect, Text as KonvaText, Image as KonvaImage, Transformer, Group, Path as KonvaPath } from 'react-konva';
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
+import { useDesignVisibility } from '@/lib/designVisibility';
 import { AdminModal } from '@/components/admin/AdminModal';
 import { useGetAdminSettings, useUpdateAdminSettings, getGetAdminSettingsQueryKey, getGetAppSettingsQueryKey, useListBookSizes } from '@workspace/api-client-react-tsconfig';
 import { useQueryClient } from '@tanstack/react-query';
@@ -1293,6 +1294,7 @@ export default function AdminDesignStudio() {
     () => parseDesignDisplay(s?.designDisplay),
     [s?.designDisplay],
   );
+  const { setHidden } = useDesignVisibility();
   const savedHiddenIds: string[] = Array.isArray(s?.hiddenDesignIds) ? s.hiddenDesignIds as string[] : [];
 
   const catalog = useMemo(
@@ -2116,13 +2118,7 @@ export default function AdminDesignStudio() {
     setHiding(true);
     setSaveError(null);
     try {
-      const next = isHidden
-        ? savedHiddenIds.filter(id => id !== design.id)
-        : [...savedHiddenIds, design.id];
-      await updateSettings.mutateAsync({
-        data: { hiddenDesignIds: next } as any,
-      });
-      await invalidate();
+      await setHidden([design.id], !isHidden);
     } catch (err: any) {
       setSaveError(err?.data?.error || err?.message || 'Failed to update visibility.');
     } finally {

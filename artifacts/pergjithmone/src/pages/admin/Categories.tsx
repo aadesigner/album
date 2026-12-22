@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { ImageUploadInput } from '@/components/admin/ImageUploadInput';
 import {
   Plus, Edit2, Trash2, ChevronDown, ChevronRight, FolderTree, Search,
-  ChevronUp, Star, Loader2, Save,
+  ChevronUp, Star, Loader2, Save, Eye, EyeOff,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
@@ -25,6 +25,7 @@ import {
   sortDesignsByPriority, withCategoryDesignOrder, withDesignDisplayMeta,
   type DesignDef,
 } from '@/lib/designs';
+import { useDesignVisibility } from '@/lib/designVisibility';
 import { LazyDesignCatalogThumb } from '@/components/PageThumb';
 import { Link } from 'wouter';
 
@@ -354,13 +355,27 @@ function CategoryDesignsPanel({ category }: { category: Category }) {
     [settings, designDisplay],
   );
 
-  const designs = useMemo(() => {
-    if (!designKey) return [] as DesignDef[];
-    const active = catalog.filter(
-      (d) => d.category === designKey && !hiddenIds.includes(d.id),
-    );
-    return sortDesignsByPriority(active);
+  const [designs, hiddenDesigns] = useMemo(() => {
+    const all = designKey ? catalog.filter((d) => d.category === designKey) : [];
+    return [
+      sortDesignsByPriority(all.filter((d) => !hiddenIds.includes(d.id))),
+      sortDesignsByPriority(all.filter((d) => hiddenIds.includes(d.id))),
+    ] as [DesignDef[], DesignDef[]];
   }, [catalog, designKey, hiddenIds]);
+
+  const { setHidden } = useDesignVisibility();
+  const changeVisibility = async (ids: string[], hidden: boolean) => {
+    try {
+      await setHidden(ids, hidden);
+      toast({ title: hidden ? 'Hidden from customers' : 'Now visible to customers' });
+    } catch (e: any) {
+      toast({
+        title: 'Failed to change visibility',
+        description: e?.data?.error || e?.message,
+        variant: 'destructive',
+      });
+    }
+  };
 
   const persistDisplay = async (nextDisplay: ReturnType<typeof parseDesignDisplay>) => {
     setSaving(true);
@@ -509,7 +524,7 @@ function CategoryDesignsPanel({ category }: { category: Category }) {
 
       {designs.length === 0 ? (
         <p className="text-xs italic" style={{ color: ADMIN.muted }}>
-          No active designs in this group. Unhide them in Settings → Design visibility, or create in Design Studio.
+          Customers see no designs here. {hiddenDesigns.length > 0 ? 'Show one from the list below.' : 'Create one in Design Studio.'}
         </p>
       ) : (
         <div className="space-y-1.5">
@@ -653,12 +668,69 @@ function CategoryDesignsPanel({ category }: { category: Category }) {
                       >
                         <Edit2 size={13} />
                       </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        disabled={saving}
+                        title="Hide from customers"
+                        onClick={() => void changeVisibility([d.id], true)}
+                      >
+                        <EyeOff size={13} />
+                      </Button>
                     </>
                   )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {hiddenDesigns.length > 0 && (
+        <div className="space-y-1.5 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold" style={{ color: ADMIN.ink }}>
+              Hidden from customers ({hiddenDesigns.length})
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-lg text-[11px]"
+              onClick={() => void changeVisibility(hiddenDesigns.map((d) => d.id), false)}
+            >
+              Show all
+            </Button>
+          </div>
+          {hiddenDesigns.map((d) => (
+            <div
+              key={d.id}
+              className="flex items-center gap-2.5 rounded-xl px-2.5 py-2"
+              style={{ background: ADMIN.card, border: `1px dashed ${ADMIN.line}` }}
+            >
+              <div
+                className="rounded-md overflow-hidden shrink-0 bg-white opacity-50"
+                style={{ width: 36, height: 48, border: `1px solid ${ADMIN.line}` }}
+              >
+                <LazyDesignCatalogThumb design={d} width={36} height={48} preferMockup={false} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium truncate" style={{ color: ADMIN.ink }}>{d.name.en}</p>
+                <p className="text-[11px] truncate" style={{ color: ADMIN.muted }}>{d.name.sq}</p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 rounded-lg text-[11px] gap-1"
+                onClick={() => void changeVisibility([d.id], false)}
+              >
+                <Eye size={12} /> Show
+              </Button>
+            </div>
+          ))}
         </div>
       )}
     </div>

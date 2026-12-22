@@ -4433,6 +4433,22 @@ function MobileSheet({tab,show,onClose,photos,onUpload,uploading,onAddPhoto,onLa
 // Order Modal
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** The order is already saved here, so quietly ride out short network drops. */
+async function fetchWhatsAppLink(orderId:number,lang:'sq'|'en'):Promise<string>{
+  for (let attempt=1;;attempt++) {
+    try {
+      const res=await authFetch(`/api/orders/${orderId}/whatsapp?lang=${lang}`);
+      if (!res.ok) throw new Error(`WhatsApp link failed (${res.status})`);
+      const {url}=await res.json() as {url?:string};
+      if (!url) throw new Error('WhatsApp link missing');
+      return url;
+    } catch(err) {
+      if (attempt>=3) throw err;
+      await new Promise(r=>setTimeout(r,500*attempt));
+    }
+  }
+}
+
 function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fallbackPricing}: {
   project:any; onClose:()=>void; lang:'sq'|'en';
   flushSave?:()=>Promise<void>;
@@ -4450,6 +4466,9 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
   const [waUrl,setWaUrl]=useState<string|null>(null);
   const [waOpened,setWaOpened]=useState(false);
   const [orderId,setOrderId]=useState<number|null>(null);
+  /** Set once the order exists: a retry then only fetches the WhatsApp link. */
+  const savedOrderId=useRef<number|null>(null);
+  const goLock=useRef(false);
   const busy = st === 'loading';
 
   const priceBreakdown = useMemo(() => {
@@ -4500,7 +4519,8 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
   }, [st, waUrl, waOpened]);
 
   const go=async()=>{
-    if (st==='loading') return;
+    if (goLock.current) return;
+    goLock.current=true;
     setSt('loading');
     setErrMsg('');
     setWaUrl(null);
@@ -4508,41 +4528,49 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
     setOrderId(null);
     setUploadProgress(null);
     try{
-      // Stay in this modal — never open a blank WhatsApp tab first. After a long
-      // upload the browser blocks popups; we open the real link only once ready.
-      if (flushSave) await flushSave();
-      if (prepareForPrint) {
-        await prepareForPrint((done, total) => setUploadProgress({ done, total }));
-      }
-      if (flushSave) await flushSave();
+      if (savedOrderId.current==null) {
+        // Stay in this modal — never open a blank WhatsApp tab first. After a long
+        // upload the browser blocks popups; we open the real link only once ready.
+        if (flushSave) await flushSave();
+        if (prepareForPrint) {
+          await prepareForPrint((done, total) => setUploadProgress({ done, total }));
+        }
+        if (flushSave) await flushSave();
 
-      setUploadProgress(null);
-      const o=await createOrder.mutateAsync({data:{projectId:project.id}});
-      const id=(o as any)?.id;
-      if (!id) throw new Error('Order created but no id returned');
+        setUploadProgress(null);
+        let newId: number|undefined;
+        try {
+          const o=await createOrder.mutateAsync({data:{projectId:project.id}});
+          newId=(o as any)?.id;
+        } catch(err:any) {
+          // The order went through earlier but its reply was lost: carry on with it.
+          if (err?.data?.code!=='ALREADY_ORDERED' || !err?.data?.orderId) throw err;
+          newId=Number(err.data.orderId);
+        }
+        if (!newId) throw new Error('Order created but no id returned');
+        savedOrderId.current=newId;
 
-      const waRes=await authFetch(`/api/orders/${id}/whatsapp?lang=${lang}`);
-      if (!waRes.ok){
-        const body=await waRes.json().catch(()=>({}));
-        throw new Error((body as any)?.error || `WhatsApp link failed (${waRes.status})`);
+        // Keep project lists / album status in sync for this client immediately.
+        void queryClient.invalidateQueries({queryKey:getGetProjectQueryKey(project.id)});
+        void queryClient.invalidateQueries({queryKey:getListProjectsQueryKey()});
+        void queryClient.invalidateQueries({queryKey:['/api/orders']});
       }
-      const {url}=await waRes.json() as {url:string};
-      if (!url) throw new Error(lang==='sq'?'Lidhja e WhatsApp mungon.':'WhatsApp link missing.');
+      const id=savedOrderId.current;
+
+      const url=await fetchWhatsAppLink(id,lang);
       setWaUrl(url);
       setOrderId(id);
-
-      // Keep project lists / album status in sync for this client immediately.
-      void queryClient.invalidateQueries({queryKey:getGetProjectQueryKey(project.id)});
-      void queryClient.invalidateQueries({queryKey:getListProjectsQueryKey()});
-      void queryClient.invalidateQueries({queryKey:['/api/orders']});
-
       setSt('done');
     }catch(e:any){
       const status=e?.status;
       const emptyPages=Array.isArray(e?.data?.emptyPages)?e.data.emptyPages as number[]:null;
       const apiErr=typeof e?.data?.error==='string'?e.data.error:null;
       let msg:string;
-      if (e instanceof MissingLocalPhotosError || e?.code === 'MISSING_LOCAL_PHOTOS') {
+      if (savedOrderId.current!=null) {
+        msg = lang==='sq'
+          ? 'Porosia u ruajt, por WhatsApp nuk u hap. Provo përsëri për ta dërguar mesazhin.'
+          : 'Your order is saved, but WhatsApp did not open. Try again to send the message.';
+      } else if (e instanceof MissingLocalPhotosError || e?.code === 'MISSING_LOCAL_PHOTOS') {
         const ids = Array.isArray(e?.ids) ? e.ids as string[] : [];
         const short = ids.slice(0, 3).map((id: string) => id.slice(0, 8)).join(', ');
         msg = lang==='sq'
@@ -4566,6 +4594,8 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
         : msg);
       setSt('error');
       setUploadProgress(null);
+    } finally {
+      goLock.current=false;
     }
   };
 
@@ -5135,20 +5165,25 @@ export default function Editor() {
       const toSave = Array.from(dirtyPages.current);
       if (!toSave.length) { setSaveStatus('saved'); return; }
       setSaveStatus('saving');
-      const token = getToken();
       // Read live content at send time — not a stale snapshot from queue time.
       const cur = liveContent.current;
       const pagesPayload = toSave.map(pid => ({ id: pid, contentJson: JSON.stringify(cur[pid] || []) }));
       try {
-        const r = await fetch(`/api/projects/${projectId}/auto-save`, {
+        const body = JSON.stringify({ pagesJson: JSON.stringify(pagesPayload) });
+        // Browsers reject keepalive bodies over 64KB, so only small saves use it.
+        const keepalive = body.length < 60_000 && new Blob([body]).size < 60_000;
+        const r = await authFetch(`/api/projects/${projectId}/auto-save`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ pagesJson: JSON.stringify(pagesPayload) }),
-          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive,
         });
         if (!r.ok) {
-          const body = await r.json().catch(() => ({}));
-          throw new Error((body as any)?.error || `Save failed (${r.status})`);
+          const errBody = await r.json().catch(() => ({}));
+          throw Object.assign(
+            new Error((errBody as any)?.error || `Save failed (${r.status})`),
+            { status: r.status },
+          );
         }
         // Only clear pages that are still identical to what we just saved —
         // edits during the request stay dirty for the next save.
@@ -5169,13 +5204,26 @@ export default function Editor() {
     const queued = saveChainRef.current.then(run, run);
     saveChainRef.current = queued.catch(() => {});
     return queued;
-  },[projectId,getToken,isOrdered]);
+  },[projectId,isOrdered]);
 
   const triggerSave=useCallback(()=>{
     if (isOrdered) return;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
+    const schedule=(delay:number,failures:number)=>{
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current=setTimeout(()=>{
+        saveTimer.current=undefined;
+        performSave().catch((e:any)=>{
+          // Retry dropped connections and server hiccups, not real rejections.
+          const s=e?.status;
+          const temporary=!s||s>=500||s===429||s===408;
+          // A newer edit or a manual save already owns the timer.
+          if (!temporary||failures>=6||saveTimer.current||!dirtyPages.current.size) return;
+          schedule(Math.min(30000,2000*2**failures),failures+1);
+        });
+      },delay);
+    };
     setSaveStatus('unsaved');
-    saveTimer.current=setTimeout(()=>{ performSave(); },1500);
+    schedule(1500,0);
   },[performSave,isOrdered]);
 
   // Cancels any pending debounce and saves immediately, awaited. Call this
@@ -6099,7 +6147,7 @@ export default function Editor() {
             </div>
           ) : (
           <button
-            onClick={async()=>{
+            onClick={()=>{
               // Use live canvas state so a just-filled page isn't missed.
               const empty = getEmptyInnerPageNumbers(
                 project?.pages as any,
@@ -6109,7 +6157,7 @@ export default function Editor() {
                 setEmptyPagesWarn(empty);
                 return;
               }
-              await flushSave();
+              // The order itself saves first and reports any problem in the modal.
               setShowOrder(true);
             }}
             title={lang==='sq'?'Porosit albumin':'Order album'}
@@ -6507,7 +6555,8 @@ export default function Editor() {
       )}
 
       <AnimatePresence>
-        {showOrder && !isOrdered && (
+        {/* Stays open after ordering so the WhatsApp button remains reachable. */}
+        {showOrder && (
           <OrderModal
             key="ord"
             project={project}

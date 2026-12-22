@@ -17,7 +17,7 @@ export const CATEGORY_NARRATIVES: Record<string, { sq: NarrativePiece[]; en: Nar
     sq: [
       {
         headline: 'Dashuria jonë',
-        body: 'Ka ditë që mbeten në zemër më shumë se të tjerat. Dita kur thatë “po”, kur dora jote gjeti dorën time, dhe kur e gjithë bota u duk më e ngrohtë.\n\nKy album nuk është vetëm fotografi. Është rruga jonë — nga gazi i parë te premtimi që e mbajmë çdo mëngjes.',
+        body: 'Ka ditë që mbeten në zemër më shumë se të tjerat. Dita kur the “po”, kur dora jote gjeti dorën time, dhe kur e gjithë bota u duk më e ngrohtë.\n\nKy album nuk është vetëm fotografi. Është rruga jonë — nga gazi i parë te premtimi që e mbajmë çdo mëngjes.',
         signoff: 'Për gjithmonë, së bashku.',
       },
       {
@@ -41,7 +41,7 @@ export const CATEGORY_NARRATIVES: Record<string, { sq: NarrativePiece[]; en: Nar
       {
         headline: 'Dita jonë',
         body: 'Dielli, muzika, fytyrat e dashura — dhe ne në mes, duke u përqafuar sikur koha të kishte ndaluar.\n\nKy album e mban atë ditë të gjallë, edhe kur kalendari shkon përpara.',
-        signoff: 'E pamohueshme.',
+        signoff: 'E paharrueshme.',
       },
       {
         headline: 'Premtimi',
@@ -79,7 +79,7 @@ export const CATEGORY_NARRATIVES: Record<string, { sq: NarrativePiece[]; en: Nar
       {
         headline: 'Our day',
         body: 'Sunlight, music, beloved faces — and us in the middle, holding on as if time had paused.\n\nThis album keeps that day alive even as the calendar moves on.',
-        signoff: 'Undeniable.',
+        signoff: 'Unforgettable.',
       },
       {
         headline: 'The promise',
@@ -96,7 +96,7 @@ export const CATEGORY_NARRATIVES: Record<string, { sq: NarrativePiece[]; en: Nar
       {
         headline: 'Udhëtimet tona',
         body: 'Çdo vend na la diçka: një erë të re, një tryezë të huaj, një foto të bërë me nxitim para se të perëndonte dielli.\n\nNë këto faqe janë rrugët që ecëm dhe qetësia që gjetëm larg shtëpisë — më pranë njëri-tjetrit.',
-        signoff: 'Derisa të niset tjetri.',
+        signoff: 'Deri në nisjen tjetër.',
       },
       {
         headline: 'Larg e afër',
@@ -196,7 +196,7 @@ export const CATEGORY_NARRATIVES: Record<string, { sq: NarrativePiece[]; en: Nar
       },
       {
         headline: 'Shtëpi e ngrohtë',
-        body: 'Eromë bukë, të qeshura në kuzhinë, dikush që thërret “hajde”.\n\nKjo është pasuria jonë e vërtetë.',
+        body: 'Erë buke të ngrohtë, të qeshura në kuzhinë, dikush që thërret “hajde”.\n\nKjo është pasuria jonë e vërtetë.',
       },
     ],
     en: [

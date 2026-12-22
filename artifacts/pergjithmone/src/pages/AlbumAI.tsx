@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MarketingLayout } from '@/components/layout/MarketingLayout';
 import { SEOMeta } from '@/components/SEOMeta';
 import {
-  useListCategories, useListBookSizes, useGetAppSettings,
+  useListCategories, useListSubcategories, useListBookSizes, useGetAppSettings,
   useCreateProject, useAddProjectPage, getProject,
 } from '@workspace/api-client-react-tsconfig';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -19,6 +19,8 @@ import {
   DESIGNS, buildDesignCatalog, parseCustomDesigns, parseDesignDisplay,
 } from '@/lib/designs';
 import { generateAlbum, suggestInnerPageCount } from '@/lib/albumGenerator';
+import { resolveTopic } from '@/lib/albumTopics';
+import { authFetch } from '@/lib/authFetch';
 import {
   DRAFT_PROJECT_ID,
   reassignLocalPhotos,
@@ -60,6 +62,24 @@ interface PhotoItem {
 }
 
 const SS_KEY = 'albumai_pending';
+
+/** Width / height per photo. Unreadable or slow photos are simply left out. */
+async function measureAspects(items: PhotoItem[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  await Promise.all(items.map((item) => new Promise<void>((resolve) => {
+    if (!item.url || !item.previewUrl) { resolve(); return; }
+    const img = new Image();
+    const timer = setTimeout(resolve, 2500);
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) out.set(item.url!, img.naturalWidth / img.naturalHeight);
+      clearTimeout(timer);
+      resolve();
+    };
+    img.onerror = () => { clearTimeout(timer); resolve(); };
+    img.src = item.previewUrl;
+  })));
+  return out;
+}
 
 // Fixed generation stages, each paired with an icon, so the loading screen
 // can render a real stepper instead of a single line of changing text.
@@ -579,11 +599,12 @@ export default function AlbumAI() {
 function AlbumAIView() {
   const { t, lang } = useLanguage();
   const p = usePageFields();
-  const { isAuthenticated, getToken } = useAuth();
+  const { isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [categoryId, setCategoryId] = useState<number | null>(null);
+  const [topic, setTopic] = useState<string>('');
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [selectedSizeId, setSelectedSizeId] = useState<number | null>(null);
@@ -598,8 +619,13 @@ function AlbumAIView() {
   const resumedRef = useRef(false);
   /** Sync lock — React state alone can miss a double-tap before re-render. */
   const genLockRef = useRef(false);
+  /** Project from a failed attempt, reused on retry instead of leaving a duplicate. */
+  const draftProjectRef = useRef<{ id: number; key: string } | null>(null);
 
   const { data: categories, isLoading: loadingCat } = useListCategories();
+  const { data: subcategories } = useListSubcategories(categoryId ?? 0, {
+    query: { enabled: categoryId != null } as any,
+  });
   const { data: bookSizes } = useListBookSizes();
   const { data: settings } = useGetAppSettings();
   const createProject = useCreateProject();
@@ -749,6 +775,9 @@ function AlbumAIView() {
         parseCustomDesigns(siteSettings?.customDesigns),
         parseDesignDisplay(siteSettings?.designDisplay),
       );
+      // Designs the admin hid must not come back through the AI.
+      const hiddenIds = new Set<string>(siteSettings?.hiddenDesignIds || []);
+      const visibleDesigns = designCatalog.filter((d) => !hiddenIds.has(d.id));
       const designCategoryKey =
         resolveDesignCategory(cat)
         || resolveDesignCategoryFromQuery(cat?.slug, null, designCatalog.length ? designCatalog : DESIGNS)
@@ -765,9 +794,18 @@ function AlbumAIView() {
       const desiredInner = suggestInnerPageCount(photoUrls.length, chosenSize.minPages || 4);
       const finalInner = Math.max(desiredInner, chosenSize.minPages || 4);
 
-      const project = await createProject.mutateAsync({
-        data: { bookSizeId: chosenSize.id, title: lang === 'sq' ? 'Albumi im me AI' : 'My AI Album' },
-      });
+      const cleanTopic = topic.trim().slice(0, 60);
+      const title = resolveTopic(cleanTopic, lang as 'sq' | 'en', designCategoryKey)?.title
+        || (lang === 'sq' ? 'Albumi im me AI' : 'My AI Album');
+      const aspectsPromise = measureAspects(photos.filter((p) => p.status === 'done'));
+      const draftKey = `${chosenSize.id}|${title}`;
+      let project: { id: number };
+      if (draftProjectRef.current?.key === draftKey) {
+        project = { id: draftProjectRef.current.id };
+      } else {
+        project = await createProject.mutateAsync({ data: { bookSizeId: chosenSize.id, title } });
+        draftProjectRef.current = { id: project.id, key: draftKey };
+      }
       try {
         await reassignLocalPhotos(DRAFT_PROJECT_ID, project.id);
       } catch { /* non-fatal — photos still resolve by id */ }
@@ -800,9 +838,7 @@ function AlbumAIView() {
       innerPages = innerPages.slice().sort((a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0));
 
       setGenStageIndex(2); // design
-      // Tiny delay so the "designing" stage is visible even on fast machines,
-      // and so rapid retries never collide on the same Math.random stream feel.
-      await new Promise(r => setTimeout(r, 280 + Math.floor(Math.random() * 220)));
+      const aspects = await aspectsPromise;
       const album = generateAlbum(
         designCategoryKey,
         photoUrls,
@@ -812,7 +848,8 @@ function AlbumAIView() {
           widthCm: Number(chosenSize.widthCm),
           heightCm: Number(chosenSize.heightCm),
         },
-        designCatalog,
+        visibleDesigns.length ? visibleDesigns : designCatalog,
+        { topic: cleanTopic, aspects },
       );
 
       const frontCoverPage = (fresh.pages as any[]).find(p => p.pageType === 'front_cover');
@@ -825,34 +862,32 @@ function AlbumAIView() {
       const backCoverPage = (fresh.pages as any[]).find(p => p.pageType === 'back_cover');
 
       setGenStageIndex(3); // save
-      const token = getToken();
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const patchPage = async (pageId: number, elements: any[], attempts = 3) => {
-        let lastErr: Error | null = null;
-        for (let attempt = 0; attempt < attempts; attempt++) {
+      // The editor's bulk save: a whole album in a few requests, not one per page.
+      const savePages = async (jobs: { pageId: number; elements: any[] }[], attempts = 3) => {
+        const body = JSON.stringify({
+          pagesJson: JSON.stringify(jobs.map((j) => ({ id: j.pageId, contentJson: JSON.stringify(j.elements) }))),
+        });
+        for (let attempt = 1; ; attempt++) {
+          let failure: Error;
+          let retryable = true;
           try {
-            const r = await fetch(`/api/projects/${project.id}/pages/${pageId}`, {
-              method: 'PATCH',
-              headers,
-              body: JSON.stringify({ contentJson: JSON.stringify(elements) }),
+            const r = await authFetch(`/api/projects/${project.id}/auto-save`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body,
             });
-            if (!r.ok) {
-              const body = await r.text().catch(() => '');
-              throw new Error(`PATCH ${pageId} failed (${r.status}): ${body.slice(0, 160)}`);
-            }
-            return;
-          } catch (err: any) {
-            lastErr = err instanceof Error ? err : new Error(String(err));
-            await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+            if (r.ok) return;
+            const text = await r.text().catch(() => '');
+            failure = new Error(`Save failed (${r.status}): ${text.slice(0, 160)}`);
+            retryable = r.status >= 500 || r.status === 429 || r.status === 408;
+          } catch (err) {
+            failure = err instanceof Error ? err : new Error(String(err));
           }
+          if (!retryable || attempt >= attempts) throw failure;
+          await new Promise(r => setTimeout(r, 400 * attempt));
         }
-        throw lastErr ?? new Error('Failed to save a page');
       };
 
-      // Build job list first — do NOT start fetch until the batch loop.
-      // Starting every PATCH immediately was flooding the network/CPU/RAM.
       const saveJobs: { pageId: number; elements: any[] }[] = [];
       if (frontCoverPage) saveJobs.push({ pageId: frontCoverPage.id, elements: album.frontCover });
       // Inside linings stay locked endpapers — clear any leftover editable content.
@@ -863,20 +898,21 @@ function AlbumAIView() {
         if (album.innerPages[i]) saveJobs.push({ pageId: page.id, elements: album.innerPages[i] });
       });
 
-      const BATCH = 4;
+      const BATCH = 20;
       for (let i = 0; i < saveJobs.length; i += BATCH) {
-        const chunk = saveJobs.slice(i, i + BATCH);
-        await Promise.all(chunk.map((job) => patchPage(job.pageId, job.elements)));
+        await savePages(saveJobs.slice(i, i + BATCH));
       }
+      draftProjectRef.current = null;
 
       sessionStorage.removeItem(SS_KEY);
       setGenDone(true);
       setGenReveal(true);
       // Reveal collage plays, then hand off to the editor.
-      await new Promise(r => setTimeout(r, 2400));
+      await new Promise(r => setTimeout(r, 1200));
       setLocation(`/editor/${project.id}`);
     } catch (e: any) {
       console.error('Album generation failed', e);
+      if (e?.status === 403 || e?.status === 404) draftProjectRef.current = null;
       const isAuthError = e?.message?.includes('401') || /token|unauthor/i.test(String(e?.message ?? ''));
       const isLimitError = e?.data?.code === 'PENDING_BOOKS_LIMIT_REACHED';
       const isNoPhotos = e?.message === 'NO_PHOTOS';
@@ -899,7 +935,7 @@ function AlbumAIView() {
     } finally {
       genLockRef.current = false;
     }
-  }, [categories, bookSizes, createProject, addProjectPage, getToken, lang, setLocation, siteSettings, photos]);
+  }, [categories, bookSizes, createProject, addProjectPage, lang, setLocation, siteSettings, photos, topic]);
 
   /** Keep the wizard in view when the step changes (Continue is often at the bottom). */
   const scrollWizardIntoView = useCallback(() => {
@@ -924,13 +960,13 @@ function AlbumAIView() {
       const donePhotos = photos
         .filter(p => p.status === 'done' && p.url)
         .map(p => ({ id: p.id, url: p.url }));
-      sessionStorage.setItem(SS_KEY, JSON.stringify({ categoryId, photos: donePhotos }));
+      sessionStorage.setItem(SS_KEY, JSON.stringify({ categoryId, topic, photos: donePhotos }));
       setLocation('/regjistrohu?next=/album-ai');
       return;
     }
     setStep(3);
     scrollWizardIntoView();
-  }, [canGenerate, categoryId, generating, isAuthenticated, photos, setLocation, scrollWizardIntoView]);
+  }, [canGenerate, categoryId, generating, isAuthenticated, photos, topic, setLocation, scrollWizardIntoView]);
 
   const handleGenerate = useCallback(() => {
     if (!canGenerate || categoryId === null || generating || !selectedSize) return;
@@ -943,10 +979,12 @@ function AlbumAIView() {
   // flow first and only ask them to register once they try to move past
   // the upload step, with everything they've already done preserved.
   const handleCategorySelect = useCallback((catId: number) => {
+    // A theme picked for another category would carry the wrong text over.
+    if (catId !== categoryId) setTopic('');
     setCategoryId(catId);
     setStep(2);
     scrollWizardIntoView();
-  }, [scrollWizardIntoView]);
+  }, [categoryId, scrollWizardIntoView]);
 
   // Resume after a login/register redirect: restore the chosen category
   // AND the already-uploaded photos (by URL — no need to re-upload), then
@@ -958,7 +996,8 @@ function AlbumAIView() {
     resumedRef.current = true;
     sessionStorage.removeItem(SS_KEY);
     try {
-      const { categoryId: catId, photos: savedPhotos } = JSON.parse(raw);
+      const { categoryId: catId, topic: savedTopic, photos: savedPhotos } = JSON.parse(raw);
+      if (typeof savedTopic === 'string') setTopic(savedTopic);
       if (typeof catId === 'number') setCategoryId(catId);
       if (Array.isArray(savedPhotos) && savedPhotos.length > 0) {
         void (async () => {
@@ -1348,6 +1387,86 @@ function AlbumAIView() {
                     </button>
                   </div>
                 )}
+
+                {/* Mini-category / destination / theme picker */}
+                {(() => {
+                  const selectedCatObj = (categories as any[])?.find((c: any) => c.id === categoryId);
+                  const catKey = resolveDesignCategory(selectedCatObj) || 'Travel';
+                  const presetsByCat: Record<string, { sq: string[]; en: string[] }> = {
+                    Travel: {
+                      sq: ['Lefkada', 'Ksamil', 'Sarandë', 'Santorini', 'Paris', 'Romë', 'Amalfi', 'Theth'],
+                      en: ['Lefkada', 'Ksamil', 'Saranda', 'Santorini', 'Paris', 'Rome', 'Amalfi', 'Theth'],
+                    },
+                    Wedding: {
+                      sq: ['Dasma jonë', 'Fejesa', 'Muaji i mjaltit', 'Dashuri'],
+                      en: ['Our Wedding', 'Engagement', 'Honeymoon', 'Love Story'],
+                    },
+                    'Baby & Family': {
+                      sq: ['Pushime verore', 'Vitet e vogla', 'Familja jonë', 'Krishtlindje'],
+                      en: ['Summer Holiday', 'Little Years', 'Our Family', 'Christmas'],
+                    },
+                    Friendship: {
+                      sq: ['Pushime me shoqëri', 'Ditëlindje', 'Festë', 'Aventurë'],
+                      en: ['Trip with Friends', 'Birthday', 'Party', 'Adventure'],
+                    },
+                  };
+                  const dbSubs = ((subcategories as any[]) || [])
+                    .map((s: any) => String(lang === 'en' ? (s.nameEn || s.nameAl || '') : (s.nameAl || s.nameEn || '')).trim())
+                    .filter(Boolean);
+                  const presets = (presetsByCat[catKey]?.[lang] || presetsByCat.Travel[lang]);
+                  const chips = Array.from(new Set([...dbSubs, ...presets])).slice(0, 10);
+                  return (
+                    <div className="mb-5 rounded-2xl border border-neutral-200/80 bg-[#FAF7F2] p-4">
+                      <label className="block text-xs font-semibold uppercase tracking-[0.12em] text-neutral-600 mb-2">
+                        {L(
+                          lang,
+                          'Destinacioni ose tema (opsionale)',
+                          'Destination or theme (optional)',
+                        )}
+                      </label>
+                      <input
+                        type="text"
+                        value={topic}
+                        onChange={(e) => setTopic(e.target.value)}
+                        maxLength={60}
+                        placeholder={L(
+                          lang,
+                          'p.sh. Lefkada, Pushime në Jug, Dasma jonë…',
+                          'e.g. Lefkada, Summer in Greece, Our Wedding…',
+                        )}
+                        className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-neutral-900/20"
+                      />
+                      {chips.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {chips.map((chip) => {
+                            const active = topic.trim().toLowerCase() === chip.toLowerCase();
+                            return (
+                              <button
+                                key={chip}
+                                type="button"
+                                onClick={() => setTopic(active ? '' : chip)}
+                                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                                  active
+                                    ? 'bg-neutral-900 text-white'
+                                    : 'bg-white text-neutral-700 border border-neutral-200 hover:border-neutral-400'
+                                }`}
+                              >
+                                {chip}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <p className="mt-2 text-[11px] text-neutral-500">
+                        {L(
+                          lang,
+                          'Titulli i kopertinës, tekstet dhe ritmi i fotove përshtaten automatikisht me këtë temë.',
+                          'Cover title, texts, and photo layout rhythm automatically adapt to this theme.',
+                        )}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {/* Dropzone */}
                 <div

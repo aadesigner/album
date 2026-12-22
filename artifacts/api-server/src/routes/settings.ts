@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { readOfferBarSettings } from "../lib/offerBarSettings";
 import { readClaritySettings } from "../lib/claritySettings";
 import { readWebThemeSettings } from "../lib/webThemeSettings";
-import { setPublicCatalogCache } from "../lib/httpCache";
+import { setPublicCatalogCache, setRevalidateCache } from "../lib/httpCache";
 import { parseJsonArray, parseJsonObject } from "../lib/securitySettingsShared";
 import { parseEditorElements } from "../lib/editorElements";
 import { createTtlMemo } from "../lib/ttlMemo";
@@ -97,8 +97,8 @@ router.get("/layouts", async (_req, res): Promise<void> => {
 
 // GET /settings
 router.get("/settings", async (_req, res): Promise<void> => {
-  // SiteGuard hits this on almost every page — memo + short browser cache.
-  setPublicCatalogCache(res);
+  // SiteGuard hits this on almost every page — memo + cheap revalidation.
+  setRevalidateCache(res);
   const { value } = await publicSettingsMemo.get(loadPublicSettings);
   res.json(value);
 });

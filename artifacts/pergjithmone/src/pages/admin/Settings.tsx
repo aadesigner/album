@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { useForm } from 'react-hook-form';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormDescription } from '@/components/ui/form';
 import { DESIGN_CATEGORY_LABELS } from '@/lib/designMeta';
+import { useDesignVisibility } from '@/lib/designVisibility';
 import {
   parseCustomDesigns, buildDesignCatalog, parseDesignDisplay, sortDesignsByPriority,
 } from '@/lib/designs';
@@ -90,7 +91,7 @@ function SectionHeader({ icon: Icon, title, desc }: { icon: any; title: string; 
 const CATEGORY_ORDER = ['Wedding','Travel','Baby & Family','Friendship','Modern','Portrait','Nature'];
 
 /** Normalize form values into the PATCH body — also used as a dirty fingerprint. */
-function buildSettingsPayload(values: any, hiddenIds: Set<string>) {
+function buildSettingsPayload(values: any) {
   return {
     ...values,
     basePriceLek:       Number(values.basePriceLek),
@@ -117,7 +118,6 @@ function buildSettingsPayload(values: any, hiddenIds: Set<string>) {
     maxConcurrentPdfGenerations: Number(values.maxConcurrentPdfGenerations),
     maxUploadFileSizeMb:         Number(values.maxUploadFileSizeMb),
     allowedUploadMimeTypes: String(values.allowedUploadMimeTypes || ''),
-    hiddenDesignIds: Array.from(hiddenIds).sort(),
     offerBarEnabled:    Boolean(values.offerBarEnabled),
     offerBarTextAl:     String(values.offerBarTextAl || ''),
     offerBarTextEn:     String(values.offerBarTextEn || ''),
@@ -138,8 +138,8 @@ function buildSettingsPayload(values: any, hiddenIds: Set<string>) {
   };
 }
 
-function settingsFingerprint(values: any, hiddenIds: Set<string>) {
-  return JSON.stringify(buildSettingsPayload(values, hiddenIds));
+function settingsFingerprint(values: any) {
+  return JSON.stringify(buildSettingsPayload(values));
 }
 
 export default function AdminSettings() {
@@ -206,8 +206,13 @@ export default function AdminSettings() {
     },
   });
 
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
-  const [savingDesigns, setSavingDesigns] = useState(false);
+  // Visibility saves on its own, never with the form: a form save from an old
+  // tab used to put designs back to hidden.
+  const { setHidden, saving: savingDesigns } = useDesignVisibility();
+  const hiddenIds = useMemo(
+    () => new Set<string>(Array.isArray(s?.hiddenDesignIds) ? s.hiddenDesignIds : []),
+    [s?.hiddenDesignIds],
+  );
   const [designsSaved, setDesignsSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -216,12 +221,10 @@ export default function AdminSettings() {
   const settingsHydrated = useRef(false);
   const saveInFlight = useRef(false);
   const autoSaveTimer = useRef<number | undefined>(undefined);
-  const hiddenIdsRef = useRef(hiddenIds);
-  hiddenIdsRef.current = hiddenIds;
 
   const scheduleAutoSave = () => {
     if (!settingsHydrated.current || saveInFlight.current) return;
-    const fp = settingsFingerprint(form.getValues(), hiddenIdsRef.current);
+    const fp = settingsFingerprint(form.getValues());
     if (fp === lastSavedFp.current) return;
     if (autoSaveTimer.current) window.clearTimeout(autoSaveTimer.current);
     autoSaveTimer.current = window.setTimeout(() => {
@@ -231,33 +234,29 @@ export default function AdminSettings() {
   };
   const onSubmitRef = useRef<(values: any) => Promise<void>>(async () => {});
 
-  useEffect(() => {
-    if (s?.hiddenDesignIds) {
-      setHiddenIds(new Set(s.hiddenDesignIds as string[]));
-    }
-  }, [s?.hiddenDesignIds]);
-
   // Baseline once server settings land (and after a successful refetch).
   useEffect(() => {
     if (isLoading || !s) return;
-    const ids = new Set<string>(
-      Array.isArray(s.hiddenDesignIds) ? (s.hiddenDesignIds as string[]) : [],
-    );
     // Wait a tick so react-hook-form `values` have applied.
     const t = window.setTimeout(() => {
-      lastSavedFp.current = settingsFingerprint(form.getValues(), ids);
+      // An edit still waiting to be saved must not count as already saved.
+      if (autoSaveTimer.current && settingsHydrated.current) return;
+      lastSavedFp.current = settingsFingerprint(form.getValues());
       settingsHydrated.current = true;
     }, 0);
     return () => window.clearTimeout(t);
   }, [isLoading, s, form]);
 
-  const toggleDesign = (id: string) => {
-    setHiddenIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+  const changeVisibility = async (ids: string[], hidden: boolean) => {
     setDesignsSaved(false);
+    setSaveError(null);
+    try {
+      await setHidden(ids, hidden);
+      setDesignsSaved(true);
+      setTimeout(() => setDesignsSaved(false), 2500);
+    } catch (err: any) {
+      setSaveError(err?.data?.error || err?.message || 'Failed to save design visibility.');
+    }
   };
 
   const invalidateSettings = async () => {
@@ -267,26 +266,8 @@ export default function AdminSettings() {
     ]);
   };
 
-  const saveDesignVisibility = async () => {
-    setSavingDesigns(true);
-    setSaveError(null);
-    try {
-      await updateSettings.mutateAsync({
-        data: { hiddenDesignIds: Array.from(hiddenIds) } as any,
-      });
-      lastSavedFp.current = settingsFingerprint(form.getValues(), hiddenIds);
-      await invalidateSettings();
-      setDesignsSaved(true);
-      setTimeout(() => setDesignsSaved(false), 2500);
-    } catch (err: any) {
-      setSaveError(err?.data?.error || err?.message || 'Failed to save design visibility.');
-    } finally {
-      setSavingDesigns(false);
-    }
-  };
-
   const onSubmit = async (values: any) => {
-    const payload = buildSettingsPayload(values, hiddenIdsRef.current);
+    const payload = buildSettingsPayload(values);
     const fp = JSON.stringify(payload);
     if (fp === lastSavedFp.current) return;
     if (saveInFlight.current) return;
@@ -297,8 +278,7 @@ export default function AdminSettings() {
       lastSavedFp.current = fp;
       await invalidateSettings();
       setSaved(true);
-      setDesignsSaved(true);
-      setTimeout(() => { setSaved(false); setDesignsSaved(false); }, 2500);
+      setTimeout(() => setSaved(false), 2500);
     } catch (err: any) {
       setSaveError(err?.data?.error || err?.message || 'Failed to save settings.');
     } finally {
@@ -318,11 +298,6 @@ export default function AdminSettings() {
       if (autoSaveTimer.current) window.clearTimeout(autoSaveTimer.current);
     };
   }, [form]);
-
-  // Design visibility toggles live outside the form — debounce those too.
-  useEffect(() => {
-    scheduleAutoSave();
-  }, [hiddenIds]);
 
   const designCatalog = useMemo(
     () => buildDesignCatalog(
@@ -933,7 +908,7 @@ export default function AdminSettings() {
           <SectionHeader
             icon={Palette}
             title="Design Visibility"
-            desc={`${hiddenIds.size > 0 ? `${hiddenIds.size} hidden.` : 'All visible.'} Also included when you tap Save settings.`}
+            desc={`${hiddenIds.size > 0 ? `${hiddenIds.size} hidden.` : 'All visible.'} Tap a design to show or hide it. Saves right away.`}
           />
           {!isLoading && (
             <div className="space-y-6">
@@ -948,7 +923,7 @@ export default function AdminSettings() {
                           <button
                             key={d.id}
                             type="button"
-                            onClick={() => toggleDesign(d.id)}
+                            onClick={() => void changeVisibility([d.id], !hidden)}
                             className={`group relative rounded-2xl overflow-hidden border-2 transition-all ${hidden ? 'opacity-45 grayscale' : ''}`}
                             style={{ aspectRatio: '3/4', borderColor: hidden ? ADMIN.line : 'transparent' }}
                             title={hidden ? `Show "${d.name.en}"` : `Hide "${d.name.en}"`}
@@ -972,16 +947,16 @@ export default function AdminSettings() {
             </div>
           )}
           <div className="flex flex-wrap items-center gap-3 mt-5 pt-5" style={{ borderTop: `1px solid ${ADMIN.line}` }}>
-            <Button type="button" variant="outline" onClick={saveDesignVisibility} disabled={savingDesigns} className="rounded-2xl">
-              {savingDesigns ? 'Saving…' : 'Save visibility only'}
-            </Button>
-            {designsSaved && (
+            {savingDesigns && (
+              <span className="text-sm" style={{ color: ADMIN.muted }}>Saving…</span>
+            )}
+            {designsSaved && !savingDesigns && (
               <span className="flex items-center gap-1.5 text-sm font-medium" style={{ color: '#3D7A5A' }}>
                 <Check size={14} /> Saved
               </span>
             )}
             {hiddenIds.size > 0 && (
-              <button type="button" onClick={() => { setHiddenIds(new Set()); setDesignsSaved(false); }}
+              <button type="button" onClick={() => void changeVisibility([...hiddenIds], false)}
                 className="text-xs underline underline-offset-2" style={{ color: ADMIN.muted }}>
                 Show all
               </button>

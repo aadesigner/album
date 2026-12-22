@@ -17,7 +17,8 @@ describe("generateAlbum", () => {
     const album = generateAlbum("Wedding", PHOTOS, 8, "en", { widthCm: 21, heightCm: 28 });
     expect(album.frontCover.length).toBeGreaterThan(0);
     expect(album.backCover.length).toBeGreaterThan(0);
-    expect(album.insideCover.some((e) => e.type === "background" && e.bgColor === "#FFFFFF")).toBe(true);
+    // Inside covers are locked endpapers and carry no editable content.
+    expect(album.insideCover).toEqual([]);
     expect(album.innerPages).toHaveLength(8);
     expect(album.meta.categoryKey).toBe("Wedding");
   });
@@ -156,10 +157,14 @@ describe("generateAlbum", () => {
     const backIsSolid = album.backCover.every((e) => e.type === "background" && !e.src);
     expect(backHasLast || backIsSolid).toBe(true);
 
-    const innerSrcs = album.innerPages.flatMap((page) =>
-      page.filter((e) => e.type === "image" && e.src).map((e) => e.src as string),
+    // Order holds from page to page; within a page the lead photo takes the
+    // largest frame, which is not always the first one.
+    const indexes = album.innerPages.flatMap((page) =>
+      page
+        .filter((e) => e.type === "image" && e.src)
+        .map((e) => ordered.indexOf(e.src as string))
+        .sort((a, b) => a - b),
     );
-    const indexes = innerSrcs.map((src) => ordered.indexOf(src));
     expect(indexes.every((i) => i > 0)).toBe(true);
     expect(indexes).toEqual([...indexes].sort((a, b) => a - b));
   });
