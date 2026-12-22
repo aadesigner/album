@@ -4891,10 +4891,11 @@ export default function Editor() {
       const avail=area.clientWidth;
       if (mob) {
         // Single-page view on mobile — maximise the canvas so edits are easy.
-        // Constrain by both available width and height to always fit on screen.
+        // Subtract the container's actual padding (16px top/bottom, 12px left/right)
+        // so the page never overflows and clips on the right edge.
         const areaH = area.clientHeight;
-        const byH = Math.floor((areaH - 24) * (DESIGN_W / canvasH));
-        const byW = Math.floor(avail - 24); // 12px padding each side
+        const byH = Math.floor((areaH - 32) * (DESIGN_W / canvasH));
+        const byW = Math.floor(avail - 24);
         setPageW(Math.max(160, Math.min(byH, byW, 520)));
       }
       else {
@@ -6334,7 +6335,7 @@ export default function Editor() {
                 ? {
                     overflowX: 'hidden',
                     overflowY: 'auto',
-                    padding: '28px 20px',
+                    padding: '16px 12px',
                     touchAction: 'pan-y',
                     overscrollBehavior: 'none',
                   }
