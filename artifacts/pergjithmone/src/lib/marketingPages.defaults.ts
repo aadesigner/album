@@ -16,8 +16,7 @@ export const PAGE_DEFAULTS: Record<PageSlug, Record<string, unknown>> = {
       { label: bi('Dasmë', 'Wedding'), line: bi('Një ditë. Një album. Për gjithmonë.', 'One day. One album. Forever yours.'), wallpaper: img('https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=700&q=88&fit=crop&crop=top') },
       { label: bi('Udhëtime', 'Travel'), line: bi('Shkoni larg. Mbajini afër.', 'Go far. Keep it close.'), wallpaper: img('https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?w=700&q=88&fit=crop&crop=center') },
       { label: bi('Familje', 'Family'), line: bi('Vitet e vogla. Album i madh.', 'Little years. Big album.'), wallpaper: img('https://images.unsplash.com/photo-1581952976147-5a2d15560349?w=700&q=88&fit=crop&crop=top') },
-      { label: bi('Miqësi', 'Friendship'), line: bi('Miqësia që nuk zbehet.', 'Friendship that doesn’t fade.'), wallpaper: img('https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=700&q=88&fit=crop&crop=top') },
-      { label: bi('Festash', 'Celebrations'), line: bi('Festa mbaron. Albumi mbetet.', 'The party ends. The album stays.'), wallpaper: img('https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=700&q=88&fit=crop') },
+      { label: bi('Miqësi & Festa', 'Friendship & Celebrations'), line: bi('Miqësia dhe festat që nuk harrohen.', 'Friendships and celebrations that never fade.'), wallpaper: img('https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=700&q=88&fit=crop&crop=top') },
     ],
     starter: {
       title: bi('Cilat kujtime do t’i lini në një album?', 'Which memories belong in an album?'),
@@ -293,8 +292,7 @@ export const PAGE_DEFAULTS: Record<PageSlug, Record<string, unknown>> = {
         { category: bi('Dasmë', 'Wedding'), title: bi('Dita juaj, e mbajtur përgjithmonë', 'Your day, kept forever'), line: bi('Kopertinë e fortë, faqe të gjera për portrete dhe momentet e vogla.', 'A hardcover made for portraits and the small moments.'), photo: img('https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=900&q=86&fit=crop&crop=top') },
         { category: bi('Udhëtime', 'Travel'), title: bi('Shkoni larg. Mbajini afër.', 'Go far. Keep it close.'), line: bi('Peizazhe, harta dhe shënime — një album që udhëton me ju.', 'Landscapes, maps and notes — an album that travels with you.'), photo: img('https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?w=900&q=86&fit=crop') },
         { category: bi('Familje', 'Family'), title: bi('Vitet e vogla. Album i madh.', 'Little years. Big album.'), line: bi('Fëmijët rriten. Faqet mbeten — për t’i shfletuar së bashku.', 'Children grow. The pages stay — to turn together.'), photo: img('https://images.unsplash.com/photo-1581952976147-5a2d15560349?w=900&q=86&fit=crop&crop=top') },
-        { category: bi('Miqësi', 'Friendship'), title: bi('Miqësia që nuk zbehet', 'Friendship that does not fade'), line: bi('Netët, udhëtimet, të qeshurat — të mbledhura në një album.', 'Nights, trips, laughter — gathered in one album.'), photo: img('https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=900&q=86&fit=crop&crop=top') },
-        { category: bi('Festash', 'Celebrations'), title: bi('Festa mbaron. Albumi mbetet.', 'The party ends. The album stays.'), line: bi('Ditëlindje, përvjetorë, darka — kujtimi mbetet në dorë.', 'Birthdays, anniversaries, dinners — the memory stays in your hands.'), photo: img('https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=900&q=86&fit=crop') },
+        { category: bi('Miqësi & Festa', 'Friendship & Celebrations'), title: bi('Miqësia dhe festat që nuk harrohen', 'Friendships and celebrations that never fade'), line: bi('Netët, udhëtimet, të qeshurat — të mbledhura në një album.', 'Nights, trips, laughter — gathered in one album.'), photo: img('https://images.unsplash.com/photo-1529156069898-49953e39b3ac?w=900&q=86&fit=crop&crop=top') },
       ],
     },
     craft: {

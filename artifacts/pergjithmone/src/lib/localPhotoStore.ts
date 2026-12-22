@@ -25,6 +25,42 @@ type PhotoRecord = {
 
 const blobUrlCache = new Map<string, string>();
 
+// Order-time upload cache: local-photo id → server URL. Persisted (small:
+// ≤600 short URLs) so a failed or interrupted album submit resumes instead
+// of re-uploading every photo from zero. Device-local only, like the blobs.
+const UPLOAD_CACHE_KEY = 'pergjithmone-uploaded-photos-v1';
+const UPLOAD_CACHE_MAX = 600;
+const uploadCache = new Map<string, string>();
+try {
+  if (typeof localStorage !== 'undefined') {
+    const raw = localStorage.getItem(UPLOAD_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v) uploadCache.set(k, v);
+      }
+    }
+  }
+} catch { /* private mode / corrupt value — in-memory only */ }
+
+function persistUploadCache(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(UPLOAD_CACHE_KEY, JSON.stringify(Object.fromEntries(uploadCache)));
+    }
+  } catch { /* quota/private mode — session cache still works */ }
+}
+
+function rememberUploadedPhoto(id: string, url: string): void {
+  uploadCache.set(id, url);
+  while (uploadCache.size > UPLOAD_CACHE_MAX) {
+    const oldest = uploadCache.keys().next().value;
+    if (oldest === undefined) break;
+    uploadCache.delete(oldest);
+  }
+  persistUploadCache();
+}
+
 export function isLocalPhotoSrc(src: string | null | undefined): boolean {
   return !!src && src.startsWith(LOCAL_PHOTO_PREFIX);
 }
@@ -136,12 +172,35 @@ export async function getLocalPhotoBlob(id: string): Promise<Blob | null> {
   }
 }
 
+/** Fetch many blobs in ONE IndexedDB transaction (order-time materialization). */
+async function getLocalPhotoBlobs(ids: string[]): Promise<Map<string, Blob>> {
+  const out = new Map<string, Blob>();
+  if (!ids.length) return out;
+  const db = await openDb();
+  try {
+    const store = db.transaction(STORE, 'readonly').objectStore(STORE);
+    const reqs = ids.map((id) => store.get(id) as IDBRequest<PhotoRecord | undefined>);
+    const rows = await Promise.all(reqs.map((r) => idbReq(r)));
+    rows.forEach((row, i) => {
+      if (row?.blob) out.set(ids[i], row.blob);
+    });
+  } finally {
+    db.close();
+  }
+  return out;
+}
+
 /** Resolve a local-photo: src (or passthrough) to a browser-displayable URL. */
 export async function resolveDisplayUrl(src: string): Promise<string | null> {
   if (!isLocalPhotoSrc(src)) return src;
   const cached = blobUrlCache.get(src);
   if (cached) return cached;
-  const blob = await getLocalPhotoBlob(localPhotoIdFromSrc(src));
+  const id = localPhotoIdFromSrc(src);
+  // iOS Safari can drop the IndexedDB connection after the tab was in the background.
+  const blob = await getLocalPhotoBlob(id).catch(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    return getLocalPhotoBlob(id);
+  });
   if (!blob) return null;
   const url = URL.createObjectURL(blob);
   blobUrlCache.set(src, url);
@@ -175,9 +234,11 @@ export async function deleteLocalPhotosForProject(projectId: number): Promise<vo
         try { URL.revokeObjectURL(url); } catch { /* ignore */ }
         blobUrlCache.delete(src);
       }
+      uploadCache.delete(row.id);
       store.delete(row.id);
     }
     await waitTx(tx);
+    if (rows.length) persistUploadCache();
   } finally {
     db.close();
   }
@@ -236,6 +297,16 @@ async function resolveLocalPhotoBlob(src: string): Promise<Blob | null> {
   }
 }
 
+/** False only when the server says the file is gone; a network error is not proof. */
+async function uploadStillExists(url: string): Promise<boolean> {
+  try {
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    return r.status !== 404 && r.status !== 410;
+  } catch {
+    return true;
+  }
+}
+
 export class MissingLocalPhotosError extends Error {
   readonly code = 'MISSING_LOCAL_PHOTOS';
   readonly ids: string[];
@@ -263,28 +334,73 @@ export async function materializeLocalPhotosInPages<T extends { src?: string }>(
   if (needed.size === 0) return { pages, replacements: new Map() };
 
   const srcs = [...needed];
-  const missing: string[] = [];
+
+  // Resume support: photos uploaded by an earlier (failed/interrupted)
+  // submit attempt this session — or before a reload — are not re-sent.
+  // A remembered file may have been deleted on the server since, so check it.
+  const uploaded = new Map<string, string>();
+  const pending: string[] = [];
+  const gone = await Promise.all(srcs.map(async (src) => {
+    const cached = uploadCache.get(localPhotoIdFromSrc(src));
+    return !!cached && !(await uploadStillExists(cached));
+  }));
+  srcs.forEach((src, i) => {
+    const id = localPhotoIdFromSrc(src);
+    if (gone[i]) uploadCache.delete(id);
+    const cached = uploadCache.get(id);
+    if (cached) uploaded.set(src, cached);
+    else pending.push(src);
+  });
+
+  // Resolve blobs in one IndexedDB transaction; fall back per-photo to the
+  // blob-URL cache for anything the batch read missed.
   const blobs = new Map<string, Blob>();
-  for (const src of srcs) {
-    const blob = await resolveLocalPhotoBlob(src);
-    if (!blob) missing.push(localPhotoIdFromSrc(src));
-    else blobs.set(src, blob);
+  const missing: string[] = [];
+  if (pending.length) {
+    let byId = new Map<string, Blob>();
+    try {
+      byId = await getLocalPhotoBlobs(pending.map(localPhotoIdFromSrc));
+    } catch { /* per-photo fallback below reports missing accurately */ }
+    for (const src of pending) {
+      let blob = byId.get(localPhotoIdFromSrc(src)) ?? null;
+      if (!blob) blob = await resolveLocalPhotoBlob(src);
+      if (!blob) missing.push(localPhotoIdFromSrc(src));
+      else blobs.set(src, blob);
+    }
   }
   if (missing.length) throw new MissingLocalPhotosError(missing);
 
-  const uploaded = new Map<string, string>();
-  let done = 0;
-  opts?.onProgress?.(0, srcs.length);
-  for (const src of srcs) {
-    const blob = blobs.get(src)!;
-    const id = localPhotoIdFromSrc(src);
-    const ext = (blob.type.split('/')[1] || 'jpeg').replace('jpeg', 'jpg');
-    const file = new File([blob], `${id}.${ext}`, { type: blob.type || 'image/jpeg' });
-    const serverUrl = await uploadImageToApi(file);
-    uploaded.set(src, serverUrl);
-    done += 1;
-    opts?.onProgress?.(done, srcs.length);
-  }
+  // Bounded parallel upload (was strictly sequential — the main submit
+  // bottleneck). Blobs are already compressed on-device, so skip the second
+  // client-side encode; the server still validates/re-encodes as needed.
+  // On failure the pool stops early and every finished upload stays cached,
+  // so pressing submit again only sends what is still missing.
+  let done = uploaded.size;
+  opts?.onProgress?.(done, srcs.length);
+  const queue = [...pending];
+  let failed = false;
+  const WORKERS = 3;
+  await Promise.all(
+    Array.from({ length: Math.min(WORKERS, queue.length) }, async () => {
+      while (!failed && queue.length > 0) {
+        const src = queue.shift()!;
+        const blob = blobs.get(src)!;
+        const id = localPhotoIdFromSrc(src);
+        const ext = (blob.type.split('/')[1] || 'jpeg').replace('jpeg', 'jpg');
+        const file = new File([blob], `${id}.${ext}`, { type: blob.type || 'image/jpeg' });
+        try {
+          const serverUrl = await uploadImageToApi(file, null, { skipCompression: true });
+          uploaded.set(src, serverUrl);
+          rememberUploadedPhoto(id, serverUrl);
+          done += 1;
+          opts?.onProgress?.(done, srcs.length);
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
+      }
+    }),
+  );
 
   const rewrite = (value: unknown): unknown => {
     if (typeof value === 'string') return uploaded.get(value) ?? value;

@@ -8,13 +8,13 @@
  *   device cache is never touched by the server)
  * - delete anything from the user's phone/browser cache
  */
-import { and, eq, isNull, lte, ne } from "drizzle-orm";
+import { and, eq, isNull, lte } from "drizzle-orm";
 import { db } from "@workspace/db-tsconfig";
 import { ordersTable, projectsTable, projectPagesTable, appSettingsTable } from "@workspace/db-tsconfig";
 import { logger } from "./logger";
 import { deleteProjectPdfFile } from "./generateProjectPdf";
 import { collectUploadFilenamesFromPages } from "./albumUploadImages";
-import { deleteUploadFiles } from "./uploadCleanup";
+import { deleteAlbumUploadFiles } from "./sharedUploads";
 
 export type AutoWiperRetention = "off" | "7d" | "14d" | "30d";
 
@@ -49,34 +49,6 @@ async function readRetention(): Promise<AutoWiperRetention> {
   }
 }
 
-async function filenamesStillNeeded(
-  names: string[],
-  exceptProjectId: number,
-): Promise<Set<string>> {
-  if (!names.length) return new Set();
-  const pages = await db
-    .select({
-      projectId: projectPagesTable.projectId,
-      contentJson: projectPagesTable.contentJson,
-    })
-    .from(projectPagesTable)
-    .innerJoin(projectsTable, eq(projectPagesTable.projectId, projectsTable.id))
-    .where(
-      and(
-        isNull(projectsTable.printAssetsWipedAt),
-        ne(projectPagesTable.projectId, exceptProjectId),
-      ),
-    );
-  const keep = new Set<string>();
-  const want = new Set(names);
-  for (const p of pages) {
-    for (const n of collectUploadFilenamesFromPages([p.contentJson])) {
-      if (want.has(n)) keep.add(n);
-    }
-  }
-  return keep;
-}
-
 async function wipeProject(projectId: number): Promise<void> {
   const pages = await db
     .select({ contentJson: projectPagesTable.contentJson })
@@ -84,13 +56,11 @@ async function wipeProject(projectId: number): Promise<void> {
     .where(eq(projectPagesTable.projectId, projectId));
 
   const names = collectUploadFilenamesFromPages(pages.map((p) => p.contentJson));
-  const keep = await filenamesStillNeeded(names, projectId);
-  const removable = names.filter((n) => !keep.has(n));
 
   // Disk only — leave album JSON so the customer can still open the locked
   // ordered album (layout + slots). Photos may still show from their device cache.
+  await deleteAlbumUploadFiles(names, [projectId]);
   deleteProjectPdfFile(projectId);
-  if (removable.length) deleteUploadFiles(removable);
 
   await db
     .update(projectsTable)

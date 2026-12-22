@@ -7,7 +7,9 @@ export const CAT_IMG_BY_SLUG: Record<string, string> = {
   familje: '/designs/baby-ador-cover.jpg',
   ditelindje: '/designs/baby-ador-thumb.jpg',
   miqesi: '/designs/amalfi-cover-thumb.jpg',
-  festash: '/designs/santorini-cover-thumb.jpg',
+  // Legacy alias — Miqësi & Festash merged into the single "miqesi" category;
+  // old festash slugs (saved links/projects) resolve to the same cover.
+  festash: '/designs/amalfi-cover-thumb.jpg',
 };
 
 /** Local backgrounds keyed by category nameAl from the API. */
@@ -17,7 +19,8 @@ export const CAT_IMG: Record<string, string> = {
   Familje: CAT_IMG_BY_SLUG.familje,
   Ditëlindje: CAT_IMG_BY_SLUG.ditelindje,
   Miqësi: CAT_IMG_BY_SLUG.miqesi,
-  Festash: CAT_IMG_BY_SLUG.festash,
+  'Miqësi & Festa': CAT_IMG_BY_SLUG.miqesi,
+  Festash: CAT_IMG_BY_SLUG.miqesi,
   // Alternate spellings / legacy
   Dasëm: CAT_IMG_BY_SLUG.dasme,
   Udhëtim: CAT_IMG_BY_SLUG.udhetime,
@@ -50,8 +53,7 @@ export const DEFAULT_CATEGORIES = [
   { slug: 'udhetime', nameAl: 'Udhëtime', nameEn: 'Travel' },
   { slug: 'familje', nameAl: 'Familje', nameEn: 'Family' },
   { slug: 'ditelindje', nameAl: 'Ditëlindje', nameEn: 'Birthday' },
-  { slug: 'miqesi', nameAl: 'Miqësi', nameEn: 'Friendship' },
-  { slug: 'festash', nameAl: 'Festash', nameEn: 'Celebrations' },
+  { slug: 'miqesi', nameAl: 'Miqësi & Festa', nameEn: 'Friendship & Celebrations' },
 ] as const;
 
 const CAT_SPINE: Record<string, string> = {
@@ -60,7 +62,7 @@ const CAT_SPINE: Record<string, string> = {
   familje: '#5C7A5A',
   ditelindje: '#7A5C7A',
   miqesi: '#5A6B7A',
-  festash: '#8B5A5A',
+  festash: '#5A6B7A',
 };
 
 const CAT_SUBLABEL: Record<string, { sq: string; en: string }> = {
@@ -68,8 +70,8 @@ const CAT_SUBLABEL: Record<string, { sq: string; en: string }> = {
   udhetime: { sq: 'Udhëtimet tuaja, në faqe', en: 'Your travels, on the page' },
   familje: { sq: 'Momentet e vogla që bëhen të mëdha', en: 'Small moments that grow big' },
   ditelindje: { sq: 'Dhurata më e ngrohtë, e personalizuar', en: 'The warmest personalised gift' },
-  miqesi: { sq: 'Miqësia që mbetet në album', en: 'Friendship that stays in the album' },
-  festash: { sq: 'Festat që s’harrohen kurrë', en: 'Celebrations you never forget' },
+  miqesi: { sq: 'Miqësia dhe festat, në një album', en: 'Friendship and celebrations in one album' },
+  festash: { sq: 'Miqësia dhe festat, në një album', en: 'Friendship and celebrations in one album' },
 };
 
 function isPrivateHost(host: string): boolean {
@@ -165,4 +167,28 @@ export function getCategorySublabel(slug: string): { sq: string; en: string } {
       en: 'Create your album',
     }
   );
+}
+
+/**
+ * Miqësi + Festash are ONE category now. The DB migration in seedCatalog
+ * retires the festash row on deploy, but a stale/cached category list (or a
+ * not-yet-migrated DB) must still render a single card everywhere — so when
+ * both rows are present, drop the festash one (the miqesi row is the
+ * survivor and keeps its admin cover/id). A lone festash row (admin deleted
+ * miqesi) is kept as-is; it still resolves to the merged design pool.
+ */
+export function dedupeMergedCategories<T extends {
+  slug?: string | null;
+  nameAl?: string | null;
+  nameEn?: string | null;
+}>(list: readonly T[] | null | undefined): T[] {
+  if (!list?.length) return [];
+  const norm = (s: string | null | undefined) =>
+    String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const isMiqesi = (c: T) =>
+    norm(c.slug) === 'miqesi' || norm(c.nameAl) === 'miqesi' || norm(c.nameEn) === 'friendship';
+  const isFestash = (c: T) =>
+    norm(c.slug) === 'festash' || norm(c.nameAl) === 'festash' || norm(c.nameEn) === 'celebrations';
+  if (!list.some(isMiqesi)) return [...list];
+  return list.filter((c) => !isFestash(c));
 }

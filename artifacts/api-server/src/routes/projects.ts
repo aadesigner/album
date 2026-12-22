@@ -23,7 +23,8 @@ import { getSecuritySettings } from "../lib/securitySettings";
 import {
   getProjectEditBlock,
 } from "../lib/projectEditGuard";
-import { deleteUploadFiles, extractUploadFilenamesFromPages } from "../lib/uploadCleanup";
+import { extractUploadFilenamesFromPages } from "../lib/uploadCleanup";
+import { deleteAlbumUploadFiles } from "../lib/sharedUploads";
 import { calcAlbumPriceLek } from "../lib/albumPricing";
 import path from "path";
 import fs from "fs";
@@ -489,7 +490,11 @@ router.delete(
 
     // Keep print PDFs on the volume across project delete / redeploys.
     // Admins can clear a PDF manually from Orders. Still clean up uploads.
-    const removed = deleteUploadFiles(uploadFiles);
+    const removed = await deleteAlbumUploadFiles(uploadFiles, [projectId]).catch((err) => {
+      // The album is already deleted; leftover files are harmless.
+      logger.error({ err, projectId }, "Project upload cleanup skipped");
+      return 0;
+    });
     if (removed > 0) {
       logger.info({ projectId, removed, candidates: uploadFiles.length }, "Deleted project upload files");
     }

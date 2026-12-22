@@ -240,6 +240,9 @@ describe("front/back design helpers", () => {
     expect(catalog.some((d) => d.id === "custom-test-1")).toBe(true);
     const custom = catalog.find((d) => d.id === "custom-test-1")!;
     expect(custom.isCustom).toBe(true);
+    // Admin-saved 'Celebration' designs join the merged Friendship pool.
+    expect(custom.category).toBe("Friendship");
+    expect(catalog.some((d) => d.category === "Celebration")).toBe(false);
     expect(designFrontElements(custom)[1].text).toBe("FRONT");
     expect(designBackElements(custom)[1].text).toBe("BACK");
   });

@@ -15,12 +15,24 @@ export interface DesignMeta {
   thumbLabel?: string;
 }
 
+/** Miqësi + Celebration designs are ONE merged pool; 'Friendship' is the canonical key. */
+export const MERGED_FRIENDSHIP_CATEGORY = 'Friendship';
+
+/** Map legacy 'Celebration' design categories (admin-saved custom designs) onto the merged pool. */
+export function canonicalDesignCategory(raw: string | null | undefined): string {
+  const c = String(raw || '').trim();
+  const n = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (n === 'celebration' || n === 'celebrations') return MERGED_FRIENDSHIP_CATEGORY;
+  return c;
+}
+
 export const DESIGN_CATEGORY_LABELS: Record<string, { sq: string; en: string }> = {
   'Wedding':       { sq: 'Dasma',          en: 'Wedding'       },
   'Travel':        { sq: 'Udhëtime',       en: 'Travel'        },
   'Baby & Family': { sq: 'Bebe & Familja', en: 'Baby & Family' },
-  'Celebration':   { sq: 'Festime',        en: 'Celebration'   },
-  'Friendship':    { sq: 'Miqësi',         en: 'Friendship'    },
+  // Legacy key kept so any un-normalized admin design still labels correctly.
+  'Celebration':   { sq: 'Miqësi & Festa', en: 'Friendship & Celebrations' },
+  'Friendship':    { sq: 'Miqësi & Festa', en: 'Friendship & Celebrations' },
   'Modern':        { sq: 'Moderne',        en: 'Modern'        },
   'Portrait':      { sq: 'Portret',        en: 'Portrait'      },
   'Nature':        { sq: 'Natyrë',         en: 'Nature'        },
@@ -47,13 +59,14 @@ const DB_CAT_TO_DESIGN_CAT_RAW: Record<string, string> = {
   'Udhëtime': 'Travel', 'Udhëtim': 'Travel', 'Travel': 'Travel', 'udhetime': 'Travel',
   'Familje': 'Baby & Family', 'Fëmijë': 'Baby & Family', 'Bebe': 'Baby & Family',
   'Fëmijëri': 'Baby & Family', 'Family': 'Baby & Family', 'Baby': 'Baby & Family', 'familje': 'Baby & Family',
-  // Birthday / parties → Celebration; friendship is its own clean catalog
-  'Ditëlindje': 'Celebration', 'ditelindje': 'Celebration',
-  'Festash': 'Celebration', 'Festë': 'Celebration', 'Festim': 'Celebration', 'festash': 'Celebration',
-  'Birthday': 'Celebration', 'Celebrations': 'Celebration', 'Celebration': 'Celebration',
+  // Birthday + parties + friendship → ONE merged Friendship pool (Miqësi & Festa)
+  'Ditëlindje': 'Friendship', 'ditelindje': 'Friendship',
+  'Festash': 'Friendship', 'Festë': 'Friendship', 'Festim': 'Friendship', 'festash': 'Friendship',
+  'Birthday': 'Friendship', 'Celebrations': 'Friendship', 'Celebration': 'Friendship',
+  'Miqësi & Festa': 'Friendship',
   'Miqësi': 'Friendship', 'miqesi': 'Friendship', 'Friendship': 'Friendship', 'Friends': 'Friendship',
   'Natyrë': 'Travel', 'Peizazh': 'Travel', 'Nature': 'Travel',
-  'Sport': 'Travel', 'Arkitekturë': 'Travel', 'Graduim': 'Celebration',
+  'Sport': 'Travel', 'Arkitekturë': 'Travel', 'Graduim': 'Friendship',
   'Modern': 'Travel',
   'Vendndodhje': 'Travel', 'Locations': 'Travel',
 };
@@ -103,7 +116,7 @@ function fuzzyDesignCategory(normalized: string): string {
     || normalized.includes('festa')
     || normalized.includes('party')
   ) {
-    return 'Celebration';
+    return 'Friendship';
   }
   return '';
 }
@@ -126,7 +139,7 @@ export function resolveDesignCategory(cat: {
   for (const c of candidates) {
     if (!c) continue;
     const hit = DB_CAT_TO_DESIGN_CAT[c] || DB_CAT_TO_DESIGN_CAT[normalizeCatKey(c)];
-    if (hit) return hit;
+    if (hit) return canonicalDesignCategory(hit);
   }
   // Last resort: "Love", "Our Love Story", renamed Dasmë, etc.
   for (const c of candidates) {
@@ -145,7 +158,7 @@ export function resolveDesignCategoryFromQuery(
   const id = String(designId || '').trim();
   if (id) {
     const hit = designs.find((d) => d.id === id);
-    if (hit?.category) return hit.category;
+    if (hit?.category) return canonicalDesignCategory(hit.category);
   }
   const key = String(slug || '').trim();
   if (!key) return '';
@@ -173,18 +186,21 @@ export function matchDbCategory(
   const list = Array.isArray(categories) ? categories : [];
   const slugNorm = normalizeCatKey(slug);
   const slugKey = slugNorm
-    ? (DB_CAT_TO_DESIGN_CAT[slug] || DB_CAT_TO_DESIGN_CAT[slugNorm] || '')
+    ? canonicalDesignCategory(DB_CAT_TO_DESIGN_CAT[String(slug || '')] || DB_CAT_TO_DESIGN_CAT[slugNorm] || '')
     : '';
-  return list.find((c) => {
-    if (slugNorm) {
-      if (normalizeCatKey(c.slug) === slugNorm) return true;
-      if (normalizeCatKey(c.nameAl) === slugNorm) return true;
-      if (normalizeCatKey(c.nameEn) === slugNorm) return true;
-      if (slugKey && resolveDesignCategory(c) === slugKey) return true;
-    }
-    if (designCat && resolveDesignCategory(c) === designCat) return true;
-    return false;
+  const wantedDesignCat = designCat ? canonicalDesignCategory(designCat) : '';
+  const names = (c: DbCategoryRow) => [c.slug, c.nameAl, c.nameEn].map((v) => normalizeCatKey(v));
+  // The category that was actually asked for always wins.
+  const exact = slugNorm ? list.find((c) => names(c).includes(slugNorm)) : undefined;
+  if (exact) return exact;
+  const sharesDesigns = list.filter((c) => {
+    const key = resolveDesignCategory(c);
+    return !!key && (key === slugKey || key === wantedDesignCat);
   });
+  // Birthday shares the merged pool but is its own category: a Miqësi & Festa
+  // link or design must not land there just because Birthday is listed first.
+  const isBirthday = (c: DbCategoryRow) => names(c).some((n) => n.includes('ditelind') || n.includes('birthday'));
+  return sharesDesigns.find((c) => !isBirthday(c)) ?? sharesDesigns[0];
 }
 
 const cityAccent: CSSProperties[] = [
@@ -266,7 +282,7 @@ export const DESIGN_METAS: DesignMeta[] = [
   { id: 'florence', name: { sq: 'Firence', en: 'Florence' }, category: 'Travel',
     thumb: { background: '#3A2818' }, thumbPhoto: '/designs/florence-cover-thumb.jpg', thumbLabel: 'FLORENCE', thumbAccents: cityAccent },
 
-  // ── FRIENDSHIP — clean typography (travel-style) ─────────────────────────
+  // ── FRIENDSHIP & CELEBRATION — one merged pool (Miqësi & Festa) ──────────
   { id: 'friends-forever', name: { sq: 'Miqësi', en: 'Friends' }, category: 'Friendship',
     thumb: { background: '#1A3A42' }, thumbLabel: 'FRIENDS',
     thumbAccents: [
@@ -291,23 +307,23 @@ export const DESIGN_METAS: DesignMeta[] = [
       { position: 'absolute', top: '52%', left: '28%', right: '28%', height: 2, background: '#A8E6CF' },
     ] },
 
-  // ── CELEBRATION — birthday / parties ─────────────────────────────────────
-  { id: 'birthday-bloom', name: { sq: 'Ditëlindje', en: 'Birthday' }, category: 'Celebration',
+  // ── CELEBRATION designs — same merged Friendship pool ────────────────────
+  { id: 'birthday-bloom', name: { sq: 'Ditëlindje', en: 'Birthday' }, category: 'Friendship',
     thumb: { background: '#FF6B8A' }, thumbLabel: 'BIRTHDAY',
     thumbAccents: [
       { position: 'absolute', bottom: 0, left: 0, right: 0, height: '30%', background: 'linear-gradient(to top,#FF8E5355,transparent)' },
     ] },
-  { id: 'party-nights', name: { sq: 'Festë', en: 'Party Night' }, category: 'Celebration',
+  { id: 'party-nights', name: { sq: 'Festë', en: 'Party Night' }, category: 'Friendship',
     thumb: { background: '#1A0A2E' }, thumbLabel: 'PARTY',
     thumbAccents: [
       { position: 'absolute', bottom: 0, left: 0, right: 0, height: '40%', background: 'linear-gradient(to top,#7C3AED55,transparent)' },
     ] },
-  { id: 'cheers-gold', name: { sq: 'Gëzuar', en: 'Cheers' }, category: 'Celebration',
+  { id: 'cheers-gold', name: { sq: 'Gëzuar', en: 'Cheers' }, category: 'Friendship',
     thumb: { background: '#1A120C' }, thumbLabel: 'CHEERS',
     thumbAccents: [
       { position: 'absolute', top: '42%', left: '14%', right: '14%', height: 2, background: '#C9A227' },
     ] },
-  { id: 'celebrate-confetti', name: { sq: 'Festojmë', en: 'Celebrate' }, category: 'Celebration',
+  { id: 'celebrate-confetti', name: { sq: 'Festojmë', en: 'Celebrate' }, category: 'Friendship',
     thumb: { background: '#FF8A3D' }, thumbLabel: 'YAY',
     thumbAccents: [
       { position: 'absolute', top: '48%', left: '28%', right: '28%', height: 2, background: '#FFF' },
@@ -357,7 +373,7 @@ export function mergeDesignMetas(
     extras.push({
       id: c.id,
       name: c.name,
-      category: c.category,
+      category: canonicalDesignCategory(c.category),
       thumb: { background: c.thumbColor || '#2A2A2A' },
       thumbAccents: [],
       thumbPhoto: c.thumbPhoto,

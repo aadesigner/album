@@ -8,6 +8,7 @@ import { useListCategories, useGetAppSettings } from '@workspace/api-client-reac
 import {
   CAT_IMG_BY_SLUG,
   DEFAULT_CATEGORIES,
+  dedupeMergedCategories,
   getCategoryImage,
   getCategorySpine,
   getCategorySublabel,
@@ -95,10 +96,10 @@ const ALBUM_STYLES: AlbumStyle[] = [
   },
   {
     key: 'miqesi',
-    label: { sq: 'Miqësi', en: 'Friendship' },
+    label: { sq: 'Miqësi & Festa', en: 'Friendship & Celebrations' },
     line: {
-      sq: 'Miqësia që nuk zbehet.',
-      en: 'Friendship that doesn’t fade.',
+      sq: 'Miqësia dhe festat që nuk harrohen.',
+      en: 'Friendships and celebrations that never fade.',
     },
     designId: 'friends-forever',
     spine: '#1A3A42',
@@ -107,21 +108,6 @@ const ALBUM_STYLES: AlbumStyle[] = [
     ambient: '#D0E0E4',
     paper: '#E4EEF0',
     ink: '#142428',
-  },
-  {
-    key: 'festash',
-    label: { sq: 'Festash', en: 'Celebrations' },
-    line: {
-      sq: 'Festa mbaron. Albumi mbetet.',
-      en: 'The party ends. The album stays.',
-    },
-    designId: 'birthday-bloom',
-    spine: '#C45A72',
-    img: CAT_IMG_BY_SLUG.festash,
-    wash: '#F8F3F4',
-    ambient: '#F0D4DA',
-    paper: '#F6E6EA',
-    ink: '#2A1418',
   },
 ];
 
@@ -318,7 +304,7 @@ function LivingAlbumBook({
 
       <div
         className={size === 'hero'
-          ? 'relative w-[min(56vw,220px)] md:w-[min(26vw,340px)]'
+          ? 'relative w-[min(44vw,176px)] md:w-[min(26vw,340px)]'
           : 'relative w-[min(44vw,180px)] md:w-[min(22vw,220px)]'}
         style={{
           aspectRatio: `${DESIGN_W} / ${canvasH}`,
@@ -599,11 +585,14 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[54%] md:hidden"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[62%] md:hidden"
         style={{
           backdropFilter: reduced ? 'none' : 'blur(20px) saturate(0.7)',
           WebkitBackdropFilter: reduced ? 'none' : 'blur(20px) saturate(0.7)',
           background: `linear-gradient(to top, ${style.wash}f0 0%, ${style.wash}c4 46%, transparent 100%)`,
+          // Fade the blur itself, otherwise its top edge cuts a line through the photo.
+          WebkitMaskImage: 'linear-gradient(to top, black 62%, transparent 100%)',
+          maskImage: 'linear-gradient(to top, black 62%, transparent 100%)',
           transition: 'background 0.7s ease',
         }}
       />
@@ -673,21 +662,21 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
         }}
       />
 
-      <div className="relative z-10 max-w-7xl mx-auto px-5 md:px-10 pt-6 pb-8 md:pt-16 md:pb-20 min-h-[inherit] flex flex-col justify-center">
-        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1.25fr)_minmax(0,0.72fr)] gap-6 md:gap-8 lg:gap-10 md:items-center">
+      <div className="relative z-10 max-w-7xl mx-auto px-5 md:px-10 pt-3 pb-4 md:pt-16 md:pb-20 min-h-[inherit] flex flex-col justify-center">
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1.25fr)_minmax(0,0.72fr)] gap-1 md:gap-8 lg:gap-10 md:items-center">
           {/* Copy — headline first, brand second */}
           <div className="order-2 md:order-1 md:col-start-1 text-center md:text-left">
             <motion.p
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-              className="mb-4 md:mb-5 text-[10px] md:text-[11px] tracking-[0.34em] uppercase"
+              className="mb-2 md:mb-5 text-[10px] md:text-[11px] tracking-[0.34em] uppercase"
               style={{ color: `${style.ink}7a` }}
             >
               ✦ <Editable path="hero.eyebrow">{p.txt('hero.eyebrow')}</Editable>
             </motion.p>
 
-            <h1 className="font-serif text-[clamp(2.15rem,6.4vw,4.35rem)] leading-[1.08] tracking-[-0.03em] font-medium mb-2 md:mb-3 overflow-visible" style={{ color: style.ink }}>
+            <h1 className="font-serif text-[clamp(2.15rem,6.4vw,4.35rem)] leading-[1.08] tracking-[-0.03em] font-medium mb-0.5 md:mb-3 overflow-visible" style={{ color: style.ink }}>
               <Editable path="hero.headline">
               {p.txt('hero.headline').split(' ').map((word, i, words) => (
                 <motion.span
@@ -707,7 +696,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.75, delay: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className={`font-serif text-[clamp(1.35rem,3.1vw,2.15rem)] leading-[1.22] tracking-[-0.01em] mb-3 md:mb-4 py-[0.2em] overflow-visible ${reduced ? '' : 'hero-word-shine'}`}
+              className={`font-serif text-[clamp(1.35rem,3.1vw,2.15rem)] leading-[1.22] tracking-[-0.01em] mb-1 md:mb-4 py-[0.15em] md:py-[0.2em] overflow-visible ${reduced ? '' : 'hero-word-shine'}`}
               style={{
                 backgroundImage: `linear-gradient(90deg, ${style.ink}55, ${style.spine}, ${style.ink}55)`,
                 WebkitBackgroundClip: 'text',
@@ -722,7 +711,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               initial={{ opacity: 0, scaleX: 0.4 }}
               animate={{ opacity: 1, scaleX: 1 }}
               transition={{ duration: 0.7, delay: 0.36, ease: [0.22, 1, 0.36, 1] }}
-              className="mx-auto md:mx-0 mb-4 md:mb-5 h-px w-16 origin-center md:origin-left"
+              className="hidden md:block mx-auto md:mx-0 mb-4 md:mb-5 h-px w-16 origin-center md:origin-left"
               style={{ background: `linear-gradient(90deg, ${style.ink}00, ${style.spine}aa, ${style.ink}00)` }}
             />
 
@@ -749,12 +738,12 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               <Editable path="hero.sub">{p.txt('hero.sub')}</Editable>
             </p>
 
-            <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5 md:gap-3">
+            <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 md:gap-3">
               <Link href="/krijo">
                 <motion.button
                   whileHover={reduced ? undefined : { scale: 1.04 }}
                   whileTap={{ scale: 0.97 }}
-                  className="relative overflow-hidden px-8 md:px-9 py-3.5 md:py-4 rounded-full text-[12.5px] md:text-[13px] font-semibold tracking-[0.04em]"
+                  className="relative overflow-hidden px-6 md:px-9 py-3.5 md:py-4 rounded-full text-[12.5px] md:text-[13px] font-semibold tracking-[0.04em]"
                   style={{
                     background: style.ink,
                     color: '#fff',
@@ -775,7 +764,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               </Link>
               <Link href="/shembuj">
                 <button
-                  className="px-6 py-3.5 text-[12.5px] border rounded-full transition-colors backdrop-blur-sm"
+                  className="px-4 md:px-6 py-3.5 text-[12.5px] border rounded-full transition-colors backdrop-blur-sm"
                   style={{
                     color: style.ink,
                     borderColor: `${style.ink}22`,
@@ -787,7 +776,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               </Link>
             </div>
 
-            <div className="mt-7 mb-2 md:mt-11 md:mb-0 flex flex-wrap items-center justify-center md:justify-start gap-x-0.5 gap-y-0.5 max-w-md mx-auto md:mx-0">
+            <div className="mt-3 md:mt-11 flex flex-wrap items-center justify-center md:justify-start gap-x-0.5 gap-y-0.5 max-w-md mx-auto md:mx-0">
               {ALBUM_STYLES.map((s, i) => (
                 <button
                   key={s.key}
@@ -795,7 +784,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
                   onClick={() => setIdx(i)}
                   aria-label={liveLabel(i)}
                   aria-current={i === idx}
-                  className="relative h-7 md:h-8 px-2 md:px-2.5 text-[9px] md:text-[10px] tracking-[0.12em] uppercase transition-colors"
+                  className="relative h-9 md:h-8 px-1 min-[375px]:px-1.5 md:px-2.5 text-[9.5px] md:text-[10px] tracking-[0.04em] md:tracking-[0.12em] whitespace-nowrap uppercase transition-colors"
                   style={{
                     color: i === idx ? style.ink : `${style.ink}55`,
                   }}
@@ -804,7 +793,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
                   {i === idx && (
                     <motion.span
                       layoutId="hero-style-underline"
-                      className="absolute left-2 right-2 md:left-2.5 md:right-2.5 bottom-0.5 md:bottom-1 h-px"
+                      className="absolute left-1 right-1 min-[375px]:left-1.5 min-[375px]:right-1.5 md:left-2.5 md:right-2.5 bottom-1.5 md:bottom-1 h-px"
                       style={{ background: style.spine }}
                     />
                   )}
@@ -814,7 +803,16 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
           </div>
 
           {/* 3D book — first on mobile so the hero reads as one composition */}
-          <div className="order-1 md:order-2 md:col-start-2 md:row-start-1 flex flex-col items-center md:items-end justify-center pt-4 pb-2 md:py-0 md:pl-0 md:pr-2">
+          <div className="order-1 md:order-2 md:col-start-2 md:row-start-1 flex flex-col items-center md:items-end justify-center md:py-0 md:pl-0 md:pr-2">
+            {/* Mobile: arrows sit beside the book, so they cost no height. */}
+            <div className="flex items-center justify-center gap-3 md:block">
+              <button
+                type="button"
+                onClick={() => go(-1)}
+                className="md:hidden shrink-0 w-10 h-10 rounded-full text-lg leading-none"
+                style={{ border: `1px solid ${style.ink}1f`, color: `${style.ink}b0`, background: 'rgba(255,255,255,0.6)' }}
+                aria-label="Previous"
+              >‹</button>
             <motion.div
               initial={reduced ? false : { opacity: 0, y: 20, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -831,25 +829,11 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
               />
               <LivingAlbumBook style={style} size="hero" />
             </motion.div>
-            <div className="mt-3 flex items-center gap-4 md:hidden">
-              <button
-                type="button"
-                onClick={() => go(-1)}
-                className="w-8 h-8 rounded-full text-base leading-none"
-                style={{ border: `1px solid ${style.ink}22`, color: `${style.ink}99` }}
-                aria-label="Previous"
-              >‹</button>
-              <span
-                className="text-[10px] tracking-[0.2em] tabular-nums"
-                style={{ color: `${style.ink}55` }}
-              >
-                {String(idx + 1).padStart(2, '0')} / {String(ALBUM_STYLES.length).padStart(2, '0')}
-              </span>
               <button
                 type="button"
                 onClick={() => go(1)}
-                className="w-8 h-8 rounded-full text-base leading-none"
-                style={{ border: `1px solid ${style.ink}22`, color: `${style.ink}99` }}
+                className="md:hidden shrink-0 w-10 h-10 rounded-full text-lg leading-none"
+                style={{ border: `1px solid ${style.ink}1f`, color: `${style.ink}b0`, background: 'rgba(255,255,255,0.6)' }}
                 aria-label="Next"
               >›</button>
             </div>
@@ -866,7 +850,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
       />
 
       <div
-        className={`relative z-20 flex flex-col items-center gap-1.5 pt-6 pb-5 md:pt-0 md:pb-0 md:pointer-events-none md:absolute md:bottom-5 md:left-1/2 md:-translate-x-1/2 ${reduced ? '' : 'hero-scroll-cue'}`}
+        className={`relative z-20 hidden md:flex flex-col items-center gap-1.5 md:pointer-events-none md:absolute md:bottom-5 md:left-1/2 md:-translate-x-1/2 ${reduced ? '' : 'hero-scroll-cue'}`}
         style={{ color: `${style.ink}66` }}
       >
         <span className="text-[9px] tracking-[0.32em] uppercase">
@@ -1409,7 +1393,7 @@ function HomeView() {
   // Prefer live API list; fall back to seeded defaults so images always show.
   const categories = useMemo<HomeCategoryCard[]>(() => {
     const source = apiCategories?.length
-      ? apiCategories.map(c => ({
+      ? dedupeMergedCategories(apiCategories).map(c => ({
           slug: c.slug,
           nameAl: c.nameAl,
           nameEn: c.nameEn,

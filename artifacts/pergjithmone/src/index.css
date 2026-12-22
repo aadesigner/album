@@ -527,3 +527,8 @@ a[aria-disabled="true"] {
     animation: none !important;
   }
 }
+
+/* lib/imageGuard.ts: never show the browser's "?" / broken-image icon. */
+img[data-img-failed] {
+  visibility: hidden !important;
+}

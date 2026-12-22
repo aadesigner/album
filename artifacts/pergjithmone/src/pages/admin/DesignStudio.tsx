@@ -231,7 +231,7 @@ function graphicFrameRect(iw: number, ih: number, canvasH: number) {
 }
 
 const CATEGORY_ORDER = [
-  'Wedding', 'Travel', 'Friendship', 'Celebration', 'Baby & Family',
+  'Wedding', 'Travel', 'Friendship', 'Baby & Family',
   'Modern', 'Portrait', 'Nature', 'Locations',
 ];
 
@@ -2249,7 +2249,8 @@ export default function AdminDesignStudio() {
   const categoryOptions = useMemo(() => {
     const keys = [
       ...CATEGORY_ORDER,
-      ...Object.keys(CATEGORY_LABELS).filter(k => !CATEGORY_ORDER.includes(k)),
+      // 'Celebration' merged into Friendship — never offer it as a separate group.
+      ...Object.keys(CATEGORY_LABELS).filter(k => k !== 'Celebration' && !CATEGORY_ORDER.includes(k)),
     ];
     return [...new Set(keys)];
   }, []);

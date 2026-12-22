@@ -31,7 +31,7 @@ import { ACCEPT_SAFE_IMAGES, isSafeImageFile } from '@/lib/acceptedImages';
 import { pendingBooksLimitMessage } from '@/lib/projectErrors';
 import { SizeCard } from './Wizard';
 import { CategoryCoverImg, coverPressable } from '@/components/CategoryCoverImg';
-import { DEFAULT_CATEGORIES } from '@/lib/categoryImages';
+import { DEFAULT_CATEGORIES, dedupeMergedCategories } from '@/lib/categoryImages';
 import { usePageFields } from '@/components/marketing/PageContent';
 import { LivePageRoot } from '@/components/marketing/LivePageRoot';
 import { Editable, EditableSection } from '@/components/marketing/Editable';
@@ -1271,7 +1271,7 @@ function AlbumAIView() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {categories?.map((cat: any, i: number) => {
+                    {dedupeMergedCategories(categories as any[]).map((cat: any, i: number) => {
                       return (
                         <motion.div
                           key={cat.id}

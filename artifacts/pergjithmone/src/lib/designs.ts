@@ -845,6 +845,36 @@ export function imageFrameContainFit(
   };
 }
 
+/** Photo zoom range offered in the editor (1 = photo exactly covers its frame). */
+export const PHOTO_MAX_ZOOM = 3;
+
+/**
+ * Zoom a cover-fit photo while keeping the point under `anchor` in place.
+ * Coordinates are frame-local. `to` is where that point should end up (a pinch
+ * whose midpoint moved); both default to the frame centre.
+ */
+export function zoomPhotoCrop(o: {
+  naturalW: number; naturalH: number; frameW: number; frameH: number;
+  focusX?: number; focusY?: number; zoom?: number; nextZoom: number;
+  anchor?: { x: number; y: number }; to?: { x: number; y: number };
+}): { cropFocusX: number; cropFocusY: number; cropZoom: number } {
+  const fx = o.focusX ?? 0.5;
+  const fy = o.focusY ?? 0.5;
+  const cropZoom = Math.min(PHOTO_MAX_ZOOM, Math.max(1, Number.isFinite(o.nextZoom) ? o.nextZoom : 1));
+  const anchor = o.anchor ?? { x: o.frameW / 2, y: o.frameH / 2 };
+  const to = o.to ?? anchor;
+  const cur = imageFrameCoverFit(o.naturalW, o.naturalH, o.frameW, o.frameH, fx, fy, o.zoom ?? 1);
+  const next = imageFrameCoverFit(o.naturalW, o.naturalH, o.frameW, o.frameH, fx, fy, cropZoom);
+  const k = next.scale / cur.scale;
+  const axis = (off: number, a: number, t: number, max: number, keep: number) =>
+    max <= 0.01 ? keep : Math.min(1, Math.max(0, ((off + a) * k - t) / max));
+  return {
+    cropFocusX: axis(cur.offX, anchor.x, to.x, next.maxOffX, cur.focusX),
+    cropFocusY: axis(cur.offY, anchor.y, to.y, next.maxOffY, cur.focusY),
+    cropZoom,
+  };
+}
+
 /** Clamp a dragged image offset back into cover-fit bounds and derive focus (0–1). */
 export function imageFrameFocusFromOffset(
   offsetX: number,
@@ -1077,13 +1107,23 @@ export const LAYOUT_CATEGORY_LABELS: Record<string, {sq: string; en: string}> = 
   '4 Photos':     { sq: '4 Foto',            en: '4 Photos'     },
 };
 
+/** Miqësi + Celebration merged into ONE design pool; 'Friendship' is canonical.
+ *  Admin-saved custom designs may still carry category 'Celebration' — map them
+ *  onto the merged pool at read time (saved JSON is never rewritten). */
+export function normalizeMergedDesignCategory(raw: string | null | undefined): string {
+  const c = String(raw || '').trim();
+  const n = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (n === 'celebration' || n === 'celebrations') return 'Friendship';
+  return c;
+}
+
 export const CATEGORY_LABELS: Record<string, {sq: string; en: string}> = {
   'Wedding':       { sq: 'Dasma',          en: 'Wedding'       },
   'Travel':        { sq: 'Udhëtime',       en: 'Travel'        },
   'Locations':     { sq: 'Vendndodhje',    en: 'Locations'     },
   'Baby & Family': { sq: 'Bebe & Familja', en: 'Baby & Family' },
-  'Celebration':   { sq: 'Festime',        en: 'Celebration'   },
-  'Friendship':    { sq: 'Miqësi',         en: 'Friendship'    },
+  'Celebration':   { sq: 'Miqësi & Festa', en: 'Friendship & Celebrations' },
+  'Friendship':    { sq: 'Miqësi & Festa', en: 'Friendship & Celebrations' },
   'Nature':        { sq: 'Natyrë',         en: 'Nature'        },
   'Modern':        { sq: 'Moderne',        en: 'Modern'        },
   'Portrait':      { sq: 'Portret',        en: 'Portrait'      },
@@ -1608,11 +1648,11 @@ export const DESIGNS: DesignDef[] = [
     ],
   },
 
-  // ── CELEBRATION ───────────────────────────────────────────────────────────
+  // ── CELEBRATION designs — same merged Friendship pool (Miqësi & Festa) ────
   {
     id: 'birthday-bloom',
     name: { sq: 'Ditëlindje', en: 'Birthday' },
-    category: 'Celebration',
+    category: 'Friendship',
     thumb: { background: '#FF6B8A' },
     thumbAccents: [],
     elements: [
@@ -1635,7 +1675,7 @@ export const DESIGNS: DesignDef[] = [
   {
     id: 'party-nights',
     name: { sq: 'Festë', en: 'Party Night' },
-    category: 'Celebration',
+    category: 'Friendship',
     thumb: { background: '#1A0A2E' },
     thumbAccents: [],
     elements: [
@@ -1658,7 +1698,7 @@ export const DESIGNS: DesignDef[] = [
   {
     id: 'cheers-gold',
     name: { sq: 'Gëzuar', en: 'Cheers' },
-    category: 'Celebration',
+    category: 'Friendship',
     thumb: { background: '#1A120C' },
     thumbAccents: [],
     elements: [
@@ -1684,7 +1724,7 @@ export const DESIGNS: DesignDef[] = [
   {
     id: 'celebrate-confetti',
     name: { sq: 'Festojmë', en: 'Celebrate' },
-    category: 'Celebration',
+    category: 'Friendship',
     thumb: { background: '#FF8A3D' },
     thumbAccents: [],
     elements: [
@@ -1991,7 +2031,7 @@ export function customDesignToDef(c: CustomDesignRecord): DesignDef {
   return {
     id: c.id,
     name: c.name,
-    category: c.category,
+    category: normalizeMergedDesignCategory(c.category),
     thumb: { background: color },
     thumbAccents: [],
     thumbPhoto: c.thumbPhoto,
@@ -2013,7 +2053,7 @@ export function parseCustomDesigns(raw: unknown): CustomDesignRecord[] {
     const nameEn = String((c.name as any).en || '').trim();
     const nameSq = String((c.name as any).sq || nameEn).trim();
     if (!nameEn && !nameSq) continue;
-    const category = String(c.category || 'Travel').trim() || 'Travel';
+    const category = normalizeMergedDesignCategory(String(c.category || 'Travel').trim() || 'Travel');
     const frontElements = Array.isArray(c.frontElements) ? c.frontElements : [];
     const backElements = Array.isArray(c.backElements) ? c.backElements : frontElements;
     out.push({
@@ -2041,7 +2081,9 @@ export function buildDesignCatalog(
   const builtIn = applyDesignOverrides(DESIGNS, overrides);
   const customs = parseCustomDesigns(customDesigns).map(customDesignToDef);
   const customsApplied = applyDesignOverrides(customs, overrides);
-  return applyDesignDisplay([...builtIn, ...customsApplied], designDisplay);
+  // Final guarantee: no 'Celebration' group ever surfaces — merged into Friendship.
+  return applyDesignDisplay([...builtIn, ...customsApplied], designDisplay)
+    .map((d) => ({ ...d, category: normalizeMergedDesignCategory(d.category) }));
 }
 
 /** Starter canvas for a new admin cover. */

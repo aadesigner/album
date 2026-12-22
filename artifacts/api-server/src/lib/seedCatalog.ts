@@ -17,8 +17,10 @@ const DEFAULT_CATEGORIES = [
   { slug: "udhetime", nameAl: "Udhëtime", nameEn: "Travel", iconEmoji: "✈️", sortOrder: 2 },
   { slug: "familje", nameAl: "Familje", nameEn: "Family", iconEmoji: "👨‍👩‍👧‍👦", sortOrder: 3 },
   { slug: "ditelindje", nameAl: "Ditëlindje", nameEn: "Birthday", iconEmoji: "🎂", sortOrder: 4 },
-  { slug: "miqesi", nameAl: "Miqësi", nameEn: "Friendship", iconEmoji: "🤝", sortOrder: 5 },
-  { slug: "festash", nameAl: "Festash", nameEn: "Celebrations", iconEmoji: "🎉", sortOrder: 6 },
+  // Miqësi + Festash merged into ONE category (slug kept as "miqesi" so
+  // existing ids/covers/deep-links keep working; "festash" rows on deployed
+  // DBs are retired by the one-shot merge below, never deleted).
+  { slug: "miqesi", nameAl: "Miqësi & Festa", nameEn: "Friendship & Celebrations", iconEmoji: "🤝", sortOrder: 5 },
 ] as const;
 
 const DEFAULT_SUBCATEGORIES: Array<{
@@ -41,7 +43,7 @@ const DEFAULT_SUBCATEGORIES: Array<{
   { categorySlug: "familje", slug: "verore", nameAl: "Verore", nameEn: "Summer", sortOrder: 1 },
   { categorySlug: "familje", slug: "dimrore", nameAl: "Dimërore", nameEn: "Winter", sortOrder: 2 },
   { categorySlug: "miqesi", slug: "aventure", nameAl: "Aventurë", nameEn: "Adventure", sortOrder: 1 },
-  { categorySlug: "festash", slug: "krishtlindje", nameAl: "Krishtlindje", nameEn: "Christmas", sortOrder: 1 },
+  { categorySlug: "miqesi", slug: "krishtlindje", nameAl: "Krishtlindje", nameEn: "Christmas", sortOrder: 1 },
 ];
 
 const DEFAULT_BOOK_SIZES = [
@@ -131,6 +133,88 @@ export async function seedCatalog(): Promise<void> {
       { categories: inserted.length, subcategories: subRows.length },
       "Seeded default categories",
     );
+  }
+
+  // One-shot merge: "Miqësi" + "Festash" → single "Miqësi & Festa" category.
+  // The miqesi row survives with its id and admin-uploaded cover untouched
+  // (inherits the festash cover only if it has none). Festash subcategories
+  // move to the survivor — their ids (and every template pointing at them)
+  // are unchanged. The festash category row is only deactivated, never
+  // deleted, so admin uploads/records survive and can be re-enabled in
+  // Admin → Categories if ever needed. Guarded by a settings flag so it
+  // runs exactly once, inside a transaction.
+  {
+    const mergeFlagKey = "merged_miqesi_festash_v1";
+    const [mergeFlag] = await db
+      .select({ id: appSettingsTable.id })
+      .from(appSettingsTable)
+      .where(eq(appSettingsTable.key, mergeFlagKey))
+      .limit(1);
+    if (!mergeFlag) {
+      const norm = (s: string) =>
+        s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const rows = await db.select().from(categoriesTable);
+      const isMiqesi = (r: (typeof rows)[number]) =>
+        norm(r.slug) === "miqesi" || norm(r.nameAl) === "miqesi" || norm(r.nameEn) === "friendship";
+      const isFestash = (r: (typeof rows)[number]) =>
+        norm(r.slug) === "festash"
+        || norm(r.nameAl) === "festash"
+        || norm(r.nameEn) === "celebrations"
+        || norm(r.nameEn) === "celebration";
+      const miqesiRow = rows.find(isMiqesi);
+      const festashRow = rows.find((r) => r.id !== miqesiRow?.id && isFestash(r));
+
+      await db.transaction(async (tx) => {
+        if (miqesiRow && festashRow) {
+          const patch: { nameAl: string; nameEn: string; sortOrder: number; coverImage?: string } = {
+            nameAl: "Miqësi & Festa",
+            nameEn: "Friendship & Celebrations",
+            sortOrder: Math.min(miqesiRow.sortOrder, festashRow.sortOrder),
+          };
+          // Preserve the admin-uploaded cover from either side.
+          if (!miqesiRow.coverImage && festashRow.coverImage) {
+            patch.coverImage = festashRow.coverImage;
+          }
+          await tx
+            .update(categoriesTable)
+            .set(patch)
+            .where(eq(categoriesTable.id, miqesiRow.id));
+          await tx
+            .update(subcategoriesTable)
+            .set({ categoryId: miqesiRow.id })
+            .where(eq(subcategoriesTable.categoryId, festashRow.id));
+          await tx
+            .update(categoriesTable)
+            .set({ isActive: false })
+            .where(eq(categoriesTable.id, festashRow.id));
+        } else if (miqesiRow) {
+          await tx
+            .update(categoriesTable)
+            .set({ nameAl: "Miqësi & Festa", nameEn: "Friendship & Celebrations" })
+            .where(eq(categoriesTable.id, miqesiRow.id));
+        } else if (festashRow) {
+          await tx
+            .update(categoriesTable)
+            .set({
+              slug: "miqesi",
+              nameAl: "Miqësi & Festa",
+              nameEn: "Friendship & Celebrations",
+            })
+            .where(eq(categoriesTable.id, festashRow.id));
+        }
+        await tx.insert(appSettingsTable).values({
+          key: mergeFlagKey,
+          value: JSON.stringify({
+            survivorId: miqesiRow?.id ?? festashRow?.id ?? null,
+            retiredId: miqesiRow && festashRow ? festashRow.id : null,
+          }),
+        });
+      });
+      logger.info(
+        { survivorId: miqesiRow?.id ?? festashRow?.id ?? null, retiredId: festashRow?.id ?? null },
+        "Merged Miqësi + Festash categories into one",
+      );
+    }
   }
 
   const existingSizes = await db.select({ id: bookSizesTable.id }).from(bookSizesTable).limit(1);

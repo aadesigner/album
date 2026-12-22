@@ -17,7 +17,7 @@ description: Architecture, auth, routes, and seeded data for the Albanian photob
 - requireAdmin checks role === 'admin'
 
 ## Key DB tables seeded
-- categories: 6 (udhetimet, dasme, ditelindje, familje, miqesi, festash)
+- categories: 5 (dasme, udhetime, familje, ditelindje, miqesi) — "miqesi" is merged "Miqësi & Festa": legacy festash row deactivated (never deleted) by one-shot seed flag `merged_miqesi_festash_v1`, subcategories moved, design pool canonical 'Friendship' (legacy 'Celebration' admin designs normalized at read time)
 - subcategories: 14 (paris, rom, londres, tokio, plazh, klasik, romantik, floral, femije, i-rritur, verore, dimrore, aventure, krishtlindje)
 - book_sizes: 2 (21x21cm 3100 LEK, 21x28cm 3500 LEK)
 - layouts: 9 (single, two-col, three-col, four-grid, split-70-30, split-30-70, top-banner, bottom-banner, magazine)

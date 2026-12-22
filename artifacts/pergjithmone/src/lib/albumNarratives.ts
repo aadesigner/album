@@ -775,7 +775,16 @@ export const CATEGORY_CAPTIONS: Record<string, { sq: string[]; en: string[] }> =
   },
 };
 
+/** Miqësi & Celebration narratives merged — one pool for the merged category. */
+function mergedPacks<T>(packs: Record<string, { sq: T[]; en: T[] }>, categoryKey: string, lang: 'sq' | 'en'): T[] | null {
+  if (categoryKey !== 'Friendship' && categoryKey !== 'Celebration') return null;
+  const pick = (pack?: { sq: T[]; en: T[] }) => (pack && (pack[lang]?.length ? pack[lang] : pack.sq)) || [];
+  return [...pick(packs.Friendship), ...pick(packs.Celebration)];
+}
+
 export function narrativesFor(categoryKey: string, lang: 'sq' | 'en'): NarrativePiece[] {
+  const merged = mergedPacks(CATEGORY_NARRATIVES, categoryKey, lang);
+  if (merged?.length) return merged;
   const pack = CATEGORY_NARRATIVES[categoryKey] ?? CATEGORY_NARRATIVES.Modern;
   const list = pack[lang]?.length ? pack[lang] : pack.sq;
   if (list?.length) return list;
@@ -783,6 +792,8 @@ export function narrativesFor(categoryKey: string, lang: 'sq' | 'en'): Narrative
 }
 
 export function captionsFor(categoryKey: string, lang: 'sq' | 'en'): string[] {
+  const merged = mergedPacks(CATEGORY_CAPTIONS, categoryKey, lang);
+  if (merged?.length) return merged;
   const pack = CATEGORY_CAPTIONS[categoryKey] ?? CATEGORY_CAPTIONS.Modern;
   const list = pack[lang]?.length ? pack[lang] : pack.sq;
   if (list?.length) return list;

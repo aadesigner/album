@@ -130,7 +130,7 @@ export function FontPicker({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={lang === 'sq' ? 'Kërko font…' : 'Search fonts…'}
               className="w-full h-8 px-2.5 rounded-lg text-[12px] outline-none"
-              style={{ background: bg, color: ink, border: `1px solid ${line}` }}
+              style={{ background: bg, color: ink, border: `1px solid ${line}`, fontSize: compact ? 16 : 12 }}
             />
             <div className="mt-1.5 flex flex-wrap gap-1">
               {CATS.map((c) => (

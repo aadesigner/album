@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   getCatalogCover,
   getCategorySpine,
@@ -54,8 +54,10 @@ export function CategoryCoverImg({
   const [src, setSrc] = useState(preferred);
   const [showImg, setShowImg] = useState(!!preferred);
   const spine = getCategorySpine(slug || '');
+  const failures = useRef(0);
 
   useEffect(() => {
+    failures.current = 0;
     setSrc(preferred);
     setShowImg(!!preferred);
   }, [preferred]);
@@ -103,6 +105,10 @@ export function CategoryCoverImg({
             userSelect: 'none',
           }}
           onError={() => {
+            // The image guard retries it; only give up on the admin's cover after that.
+            failures.current += 1;
+            if (failures.current <= 2) return;
+            failures.current = 0;
             if (src !== catalog && catalog) {
               setSrc(catalog);
               return;

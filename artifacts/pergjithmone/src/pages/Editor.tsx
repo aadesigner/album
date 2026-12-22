@@ -69,7 +69,7 @@ import {
   DESIGN_W, DESIGN_H, LAYOUTS, DESIGNS, CATEGORY_LABELS, LAYOUT_CATEGORY_LABELS,
   getCanvasHeight, scaleElementsToCanvas, fitDesignToCanvas,
   BLANK_STARTER_ID, blankFrontCoverElements, blankBackCoverElements,
-  coverCropRect, imageFrameCoverFit, imageFrameContainFit, imageFrameFocusFromOffset, fitAddedTextFrame,
+  coverCropRect, imageFrameCoverFit, imageFrameContainFit, imageFrameFocusFromOffset, zoomPhotoCrop, PHOTO_MAX_ZOOM, fitAddedTextFrame,
   designFrontElements, designBackElements, buildDesignCatalog, parseCustomDesigns,
   parseDesignDisplay, sortDesignsByPriority,
   coverImageBlend, coverImageLetterbox, konvaOpacity, clampElementPos, boundBoxToPage,
@@ -96,6 +96,8 @@ import { applyCoverBackground, coverBgMode, type CoverBgMode } from '@/lib/cover
 import { useEditorFontsReady, ensureEditorFonts, normalizeEditorFont, isEditorSingleCutFont } from '@/lib/editorFonts';
 import { FontPicker } from '@/components/FontPicker';
 import { useCachedImage, bitmapWidth, bitmapHeight } from '@/lib/imageCache';
+import { authFetch } from '@/lib/authFetch';
+import { openWhatsAppUrl } from '@/lib/openWhatsApp';
 
 const PAPER_COLOR = '#FFFFFF';
 const SPINE_W = 1;
@@ -397,6 +399,197 @@ function buildSpreads(pages: any[], lang: 'sq'|'en' = 'sq'): SpreadDef[] {
 // Konva element renderers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Host element above the mobile tab bar that selection controls portal into. */
+const MOBILE_DOCK_ID = 'editor-mobile-dock';
+
+type PhotoCrop = { cropFocusX: number; cropFocusY: number; cropZoom: number };
+type PhotoCropTarget = {
+  node: any; background: boolean;
+  naturalW: number; naturalH: number; frameW: number; frameH: number;
+};
+
+function rotateVec(x: number, y: number, deg: number): { x: number; y: number } {
+  if (!deg) return { x, y };
+  const r = (deg * Math.PI) / 180;
+  return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
+}
+
+function canZoomPhoto(el: EditorElement): boolean {
+  if (!el.src) return false;
+  if (el.type === 'background') return true;
+  return el.type === 'image' && !el.sticker && !coverImageLetterbox(el);
+}
+
+/** The painted bitmap of a photo, so zoom can be previewed without re-rendering React. */
+function photoCropTarget(
+  stage: any, shapes: Record<string, any>, el: EditorElement, canvasH: number,
+): PhotoCropTarget | null {
+  const background = el.type === 'background';
+  const node = background
+    ? stage?.findOne?.('.cover-bg-photo')
+    : shapes[el.id]?.getChildren?.((c: any) => c.getClassName() === 'Image')?.[0];
+  const bmp = node?.image?.();
+  if (!bmp) return null;
+  return {
+    node, background,
+    naturalW: bitmapWidth(bmp), naturalH: bitmapHeight(bmp),
+    frameW: background ? DESIGN_W : el.w, frameH: background ? canvasH : el.h,
+  };
+}
+
+/** Crop as painted now (a pan may have ended before React committed it). */
+function readPhotoCrop(t: PhotoCropTarget, el: EditorElement): PhotoCrop {
+  const cropZoom = Math.max(1, el.cropZoom ?? 1);
+  const fit = imageFrameCoverFit(t.naturalW, t.naturalH, t.frameW, t.frameH, 0.5, 0.5, cropZoom);
+  const c = t.background ? t.node.crop() : null;
+  const f = imageFrameFocusFromOffset(
+    c ? -c.x * fit.scale : t.node.x(), c ? -c.y * fit.scale : t.node.y(), fit.maxOffX, fit.maxOffY,
+  );
+  return { cropFocusX: f.cropFocusX, cropFocusY: f.cropFocusY, cropZoom };
+}
+
+function paintPhotoCrop(t: PhotoCropTarget, c: PhotoCrop): void {
+  if (t.background) {
+    const r = coverCropRect(t.naturalW, t.naturalH, t.frameW, t.frameH, c.cropFocusX, c.cropFocusY, c.cropZoom);
+    t.node.crop({ x: r.x, y: r.y, width: r.width, height: r.height });
+  } else {
+    const f = imageFrameCoverFit(t.naturalW, t.naturalH, t.frameW, t.frameH, c.cropFocusX, c.cropFocusY, c.cropZoom);
+    t.node.size({ width: f.iw, height: f.ih });
+    t.node.position({ x: -f.offX, y: -f.offY });
+  }
+  t.node.getLayer()?.batchDraw();
+}
+
+/** Text this light is unreadable on the white mobile editing field. */
+function isLightColor(color?: string): boolean {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((color || '').trim());
+  if (!m) return false;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 165;
+}
+
+/**
+ * Zoom slider with − / + and tap-to-reset. Dragging only repaints the canvas;
+ * the change is saved once on release, so one drag is one undo step.
+ */
+function PhotoZoomControl({ zoom, touch, lang, readoutRef, onPreview, onCommit }: {
+  zoom: number; touch: boolean; lang: 'sq' | 'en';
+  /** Lets a pinch on the canvas move this slider while it happens. */
+  readoutRef: React.MutableRefObject<((z: number | null) => void) | null>;
+  onPreview: (z: number) => void; onCommit: (z: number) => void;
+}) {
+  const [live, setLive] = useState<number | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  const shown = live ?? zoom;
+  const pct = Math.round(shown * 100);
+
+  useEffect(() => {
+    readoutRef.current = setLive;
+    return () => { if (readoutRef.current === setLive) readoutRef.current = null; };
+  }, [readoutRef]);
+
+  // React's onChange fires on every step; the native event fires on release.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const done = () => {
+      commitRef.current(Number(input.value) / 100);
+      setLive(null);
+    };
+    input.addEventListener('change', done);
+    return () => input.removeEventListener('change', done);
+  }, []);
+
+  const step = (d: number) => {
+    const next = Math.min(PHOTO_MAX_ZOOM, Math.max(1, Math.round((zoom + d) * 100) / 100));
+    if (next !== zoom) onCommit(next);
+  };
+  const size = touch ? 40 : 26;
+  const btn = (disabled: boolean): React.CSSProperties => ({
+    width: size, height: size, borderRadius: 999, border: 'none', flexShrink: 0,
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    background: '#f3f1ed', color: '#1a1a1a', fontSize: touch ? 20 : 15, fontWeight: 600, lineHeight: 1,
+    opacity: disabled ? 0.4 : 1, cursor: disabled ? 'default' : 'pointer',
+  });
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: touch ? 8 : 5, ...(touch ? { width: '100%' } : {}) }}>
+      <button type="button" disabled={pct <= 100} onClick={() => step(-0.2)} style={btn(pct <= 100)}
+        aria-label={lang === 'sq' ? 'Zvogëlo foton' : 'Zoom out'}>−</button>
+      <input
+        ref={inputRef}
+        type="range" min={100} max={PHOTO_MAX_ZOOM * 100} step={1}
+        value={pct}
+        aria-label={lang === 'sq' ? 'Zmadho foton' : 'Zoom photo'}
+        onChange={e => {
+          const z = Number(e.target.value) / 100;
+          setLive(z);
+          onPreview(z);
+        }}
+        style={touch
+          ? { flex: 1, minWidth: 0, height: 40, accentColor: '#0D9488' }
+          : { width: 84, accentColor: '#0D9488' }}
+      />
+      <button type="button" disabled={pct >= PHOTO_MAX_ZOOM * 100} onClick={() => step(0.2)}
+        style={btn(pct >= PHOTO_MAX_ZOOM * 100)}
+        aria-label={lang === 'sq' ? 'Zmadho foton' : 'Zoom in'}>+</button>
+      <button type="button" onClick={() => { if (zoom !== 1) onCommit(1); }}
+        title={lang === 'sq' ? 'Kthe në 100%' : 'Reset to 100%'}
+        style={{
+          minWidth: touch ? 52 : 40, height: size, border: 'none', background: 'transparent', cursor: 'pointer',
+          fontSize: touch ? 13 : 11, fontWeight: 700, color: pct > 100 ? '#0D9488' : '#777',
+          fontVariantNumeric: 'tabular-nums', padding: 0, flexShrink: 0,
+        }}>
+        {pct}%
+      </button>
+    </div>
+  );
+}
+
+/** Desktop floating toolbar: measures itself so it always fits on the page. */
+function SelectionBar({ x, y, h, pageW, pageH, hiddenRef, children }: {
+  x: number; y: number; h: number; pageW: number; pageH: number;
+  hiddenRef: React.RefObject<HTMLDivElement | null>; children: React.ReactNode;
+}) {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const node = hiddenRef.current;
+    if (!node) return;
+    const measure = () => setSize(p => (
+      p.w === node.offsetWidth && p.h === node.offsetHeight ? p : { w: node.offsetWidth, h: node.offsetHeight }
+    ));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [hiddenRef]);
+  const below = y + h + 8;
+  const above = y - size.h - 8;
+  const top = below + size.h <= pageH - 4 ? below : above >= 4 ? above : pageH - size.h - 6;
+  return (
+    <div
+      ref={hiddenRef}
+      style={{
+        position: 'absolute', zIndex: 45, pointerEvents: 'all',
+        left: Math.max(4, Math.min(x, pageW - size.w - 4)), top: Math.max(4, top),
+        width: 'max-content', maxWidth: pageW - 8, boxSizing: 'border-box',
+        display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center',
+        padding: '4px 10px', borderRadius: 18,
+        background: 'rgba(255,255,255,0.97)',
+        border: '1px solid rgba(0,0,0,0.08)',
+        boxShadow: '0 4px 16px rgba(0,0,0,0.14)',
+      }}
+      onMouseDown={e => e.stopPropagation()}
+      onPointerDown={e => e.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
+}
+
 function KBgEl({el,canvasH,interactive,isSelected,onChange,onGestureStart}: {
   el: EditorElement; canvasH:number;
   interactive?: boolean; isSelected?: boolean;
@@ -415,11 +608,13 @@ function KBgEl({el,canvasH,interactive,isSelected,onChange,onGestureStart}: {
   // Only listen when already selected (for photo pan). Never steal clicks from
   // text/shapes/images — cover bg is selected via the Background chip only.
   const canPan = !!(interactive && isSelected && cover && onChange && (cover.maxX > 1 || cover.maxY > 1));
-  const listen = canPan;
+  // Listen even when there is nothing to pan yet, so touching the photo to
+  // pinch it does not fall through to the stage and deselect it.
+  const listen = !!(interactive && isSelected && cover && onChange);
 
   let fillNode: React.ReactNode;
   if (el.src && img && cover) {
-    fillNode = <KonvaImage image={img} x={0} y={0} width={DESIGN_W} height={canvasH}
+    fillNode = <KonvaImage name="cover-bg-photo" image={img} x={0} y={0} width={DESIGN_W} height={canvasH}
       crop={{ x: cover.x, y: cover.y, width: cover.width, height: cover.height }}
       listening={listen}
       draggable={listen}
@@ -633,7 +828,7 @@ function KImgEl({el,isSelected,isDropTarget,onSelect,onChange,onGestureStart,onD
         ? imageFrameContainFit(bitmapWidth(img), bitmapHeight(img), frameW, frameH)
         : imageFrameCoverFit(bitmapWidth(img), bitmapHeight(img), frameW, frameH, focusX, focusY, cropZoom))
     : null;
-  // Cover photos can always enter Adjust (we bump cropZoom to unlock corners).
+  // Any cover-fit photo can enter Adjust; zooming in adds room to pan.
   const canPan = letterbox ? false : (img ? true : !!fit?.canPan);
 
   const onCanPanChangeRef = useRef(onCanPanChange);
@@ -884,8 +1079,8 @@ function KImgEl({el,isSelected,isDropTarget,onSelect,onChange,onGestureStart,onD
           const p = e.target.getStage()?.getRelativePointerPosition();
           if (!p) return;
           const s = panStartRef.current;
-          const dx = p.x - s.px;
-          const dy = p.y - s.py;
+          // Pointer moves in page space; the photo pans along the frame's axes.
+          const { x: dx, y: dy } = rotateVec(p.x - s.px, p.y - s.py, -(liveSize.current.rotation || 0));
           const startOffX = s.maxOffX * s.focusX;
           const startOffY = s.maxOffY * s.focusY;
           const newOffX = Math.min(s.maxOffX, Math.max(0, startOffX - dx));
@@ -1195,6 +1390,9 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
   },[]);
   const textareaRef=useRef<HTMLTextAreaElement>(null);
   const deleteBtnRef=useRef<HTMLDivElement>(null);
+  const selBarRef=useRef<HTMLDivElement>(null);
+  const zoomReadoutRef=useRef<((z:number|null)=>void)|null>(null);
+  const [dockOpacity,setDockOpacity]=useState(false);
   const draggingRef=useRef(false);
   const onPageSwipeRef=useRef(onPageSwipe);
   onPageSwipeRef.current=onPageSwipe;
@@ -1222,7 +1420,9 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
   const setDragActive=useCallback((active:boolean, _opts?: { keepTransformer?: boolean })=>{
     draggingRef.current=active;
     onElementDragActive?.(active);
-    if (deleteBtnRef.current) deleteBtnRef.current.style.visibility=active?'hidden':'visible';
+    for (const r of [deleteBtnRef, selBarRef]) {
+      if (r.current) r.current.style.visibility=active?'hidden':'visible';
+    }
     if (!active) {
       guidesRef.current=null;
       if (guideVRef.current) guideVRef.current.visible(false);
@@ -1271,6 +1471,36 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
     textSeedRef.current = false;
   },[editText,onChangeEl]);
 
+  /** Shared textarea change handler. Desktop grows the on-page box from its own
+   *  scrollHeight; mobile grows the fixed field above the dock and estimates the
+   *  design-box height from how the text wraps inside the *page* box width. */
+  const onEditTextChange=(e:React.ChangeEvent<HTMLTextAreaElement>)=>{
+    if (textSeedRef.current) textSeedRef.current = false;
+    const next = e.target.value;
+    setEditText(next);
+    const ta=e.target;
+    if (isMobile) {
+      ta.style.height='auto';
+      const minPx=Math.max(52, Math.min(132, (editEl?.h ?? 40)*scY));
+      ta.style.height=`${Math.min(132, Math.max(minPx, ta.scrollHeight))}px`;
+      if (editEl && editId) {
+        const fs=editEl.fontSize||20;
+        const lh=editEl.lineHeight??1.2;
+        const charsPerLine=Math.max(4, Math.floor((editEl.w-12)/(fs*0.52)));
+        let lines=0;
+        for (const para of next.split('\n')) lines += Math.max(1, Math.ceil((para.length || 1)/charsPerLine));
+        const newH=Math.max(editMinHRef.current, lines*fs*lh + 14);
+        if (Math.abs(newH-editEl.h)>0.5) onChangeEl(editId,{h:newH});
+      }
+      return;
+    }
+    ta.style.height='auto'; ta.style.height=ta.scrollHeight+'px';
+    const newH=Math.max(editMinHRef.current,ta.scrollHeight/scY);
+    if (editEl && editId && Math.abs(newH-editEl.h)>0.5) onChangeEl(editId,{h:newH});
+  };
+
+  useEffect(()=>{ setDockOpacity(false); },[selectedId]);
+
   // Leaving an image clears photo-adjust mode.
   useEffect(()=>{
     if (photoAdjustId && photoAdjustId !== selectedId) setPhotoAdjustId(null);
@@ -1299,6 +1529,9 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
     const onStart=(e:TouchEvent)=>{
       // Don't steal swipes while editing text, dragging, or panning a photo inside a frame.
       if(e.touches.length!==1||draggingRef.current||editId||photoAdjustId){ start=null; return; }
+      // A selected cover background is being positioned — drags belong to it.
+      const cur=pinchSelRef.current;
+      if(cur.elements.find(x=>x.id===cur.selectedId)?.type==='background'){ start=null; return; }
       start={x:e.touches[0].clientX,y:e.touches[0].clientY,t:Date.now()};
     };
     const onEnd=(e:TouchEvent)=>{
@@ -1338,11 +1571,14 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
     };
   },[isMobile,onPageSwipe,editId,photoAdjustId,pageW,pageH]);
 
-  // Two-finger pinch to resize the selected image / sticker / text on mobile.
-  const pinchSelRef = useRef({ selectedId, editId, photoAdjustId, elements, canvasH });
-  pinchSelRef.current = { selectedId, editId, photoAdjustId, elements, canvasH };
+  // Two-finger pinch: zooms a photo inside its frame, or resizes the selected
+  // free photo / sticker / text. Touch only, so tablets get it too.
+  // Everything the listeners need is read through this ref: the callbacks are new
+  // on every render, and re-binding mid-gesture would drop the pinch.
+  const pinchSelRef = useRef({ selectedId, editId, photoAdjustId, elements, canvasH, scX, scY, onChangeEl, onSelectId });
+  pinchSelRef.current = { selectedId, editId, photoAdjustId, elements, canvasH, scX, scY, onChangeEl, onSelectId };
   useEffect(() => {
-    if (!isMobile || !isActive) return;
+    if (!isActive) return;
     let cancelled = false;
     let el: HTMLElement | null = null;
     type PinchState = {
@@ -1354,6 +1590,12 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
       fontSize?: number;
     };
     let pinch: PinchState | null = null;
+
+    const toPage = (clientX: number, clientY: number) => {
+      const rect = wrapRef.current?.getBoundingClientRect();
+      const { scX: sx, scY: sy } = pinchSelRef.current;
+      return { x: (clientX - (rect?.left ?? 0)) / sx, y: (clientY - (rect?.top ?? 0)) / sy };
+    };
 
     const touchDist = (a: Touch, b: Touch) => {
       const dx = a.clientX - b.clientX;
@@ -1409,76 +1651,142 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
         if (state.type === 'text' && state.fontSize) {
           patch.fontSize = Math.max(6, Math.min(200, Math.round(state.fontSize * scale)));
         }
-        onChangeEl(state.id, patch);
+        pinchSelRef.current.onChangeEl(state.id, patch);
       }
     };
 
+    // Pinch inside the frame (layout slots, Adjust mode, cover background):
+    // zooms the photo around the fingers instead of resizing its frame.
+    type CropPinch = {
+      el: EditorElement; target: PhotoCropTarget; startDist: number;
+      anchor: { x: number; y: number }; start: PhotoCrop; last: PhotoCrop;
+    };
+    let crop: CropPinch | null = null;
+    // After a pinch, ignore the finger still down until every finger lifts.
+    let tail = false;
+
+    const midInFrame = (e: TouchEvent, frame: EditorElement) => {
+      const p = toPage(
+        (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        (e.touches[0].clientY + e.touches[1].clientY) / 2,
+      );
+      if (frame.type === 'background') return p;
+      return rotateVec(p.x - frame.x, p.y - frame.y, -(frame.rotation || 0));
+    };
+
     const onStart = (e: TouchEvent) => {
+      if (crop || pinch) { e.stopPropagation(); return; }
+      if (e.touches.length !== 2) return;
       const cur = pinchSelRef.current;
-      if (e.touches.length !== 2 || cur.editId || cur.photoAdjustId || !cur.selectedId) {
-        pinch = null;
-        return;
+      if (cur.editId) return;
+      let sel = cur.elements.find(x => x.id === cur.selectedId);
+      if (!sel) {
+        // Both fingers landed at once — nothing got selected by a first tap.
+        const p = toPage(
+          (e.touches[0].clientX + e.touches[1].clientX) / 2,
+          (e.touches[0].clientY + e.touches[1].clientY) / 2,
+        );
+        const slot = findLayoutSlotAt(cur.elements, p.x, p.y);
+        if (!slot || slot.type !== 'image' || !slot.src) return;
+        sel = slot;
+        cur.onSelectId(slot.id);
       }
-      const sel = cur.elements.find(x => x.id === cur.selectedId);
-      if (!sel || (sel.type !== 'image' && sel.type !== 'text') || isLayoutSlotFrame(sel)) {
-        pinch = null;
-        return;
-      }
+      const zoomsPhoto = canZoomPhoto(sel)
+        && (sel.type === 'background' || isLayoutSlotFrame(sel) || cur.photoAdjustId === sel.id);
+      if (!zoomsPhoto && ((sel.type !== 'image' && sel.type !== 'text') || isLayoutSlotFrame(sel))) return;
+
+      const target = zoomsPhoto ? photoCropTarget(stageRef.current, shapeRefs.current, sel, cur.canvasH) : null;
+      if (zoomsPhoto && !target) return;
+
+      // Konva must not see the second finger: it would select a neighbour or
+      // keep dragging with the first one.
       e.preventDefault();
-      pinch = {
-        id: sel.id,
-        type: sel.type,
-        startDist: Math.max(1, touchDist(e.touches[0], e.touches[1])),
-        lastScale: 1,
-        w: sel.w, h: sel.h, x: sel.x, y: sel.y,
-        fontSize: sel.type === 'text' ? (sel.fontSize || 20) : undefined,
-      };
-      draggingRef.current = true;
+      e.stopPropagation();
+      tail = true;
+      if (trRef.current?.isTransforming?.()) trRef.current.stopTransform();
+      const node = sel.type === 'background' ? target?.node : shapeRefs.current[sel.id];
+      node?.stopDrag?.();
+      node?.getChildren?.().forEach((c: any) => c.stopDrag?.());
+
+      const startDist = Math.max(1, touchDist(e.touches[0], e.touches[1]));
+      if (target) {
+        const start = readPhotoCrop(target, sel);
+        crop = { el: sel, target, startDist, anchor: midInFrame(e, sel), start, last: start };
+      } else {
+        // stopDrag may have just moved the frame — start from where it is now.
+        pinch = {
+          id: sel.id,
+          type: sel.type,
+          startDist,
+          lastScale: 1,
+          w: sel.w, h: sel.h, x: node?.x?.() ?? sel.x, y: node?.y?.() ?? sel.y,
+          fontSize: sel.type === 'text' ? (sel.fontSize || 20) : undefined,
+        };
+      }
       setDragActive(true, { keepTransformer: true });
       onGestureStart?.();
     };
 
     const onMove = (e: TouchEvent) => {
-      if (!pinch || e.touches.length !== 2) return;
+      if (!crop && !pinch && !tail) return;
       e.preventDefault();
-      const scale = touchDist(e.touches[0], e.touches[1]) / pinch.startDist;
-      pinch.lastScale = scale;
-      paintPinch(pinch, scale, false);
-    };
-
-    const endPinch = () => {
-      if (!pinch) return;
-      paintPinch(pinch, pinch.lastScale, true);
-      pinch = null;
-      setDragActive(false);
+      e.stopPropagation();
+      if (e.touches.length !== 2) return;
+      const dist = touchDist(e.touches[0], e.touches[1]);
+      if (crop) {
+        crop.last = zoomPhotoCrop({
+          ...crop.target,
+          focusX: crop.start.cropFocusX, focusY: crop.start.cropFocusY, zoom: crop.start.cropZoom,
+          nextZoom: crop.start.cropZoom * dist / crop.startDist,
+          anchor: crop.anchor, to: midInFrame(e, crop.el),
+        });
+        paintPhotoCrop(crop.target, crop.last);
+        zoomReadoutRef.current?.(crop.last.cropZoom);
+      } else if (pinch) {
+        pinch.lastScale = dist / pinch.startDist;
+        paintPinch(pinch, pinch.lastScale, false);
+      }
     };
 
     const onEnd = (e: TouchEvent) => {
-      if (!pinch) return;
-      if (e.touches.length >= 2) return;
-      endPinch();
+      if (!crop && !pinch && !tail) return;
+      e.stopPropagation();
+      if (e.touches.length < 2) {
+        if (crop) {
+          pinchSelRef.current.onChangeEl(crop.el.id, crop.last);
+          zoomReadoutRef.current?.(null);
+          crop = null;
+          setDragActive(false);
+        } else if (pinch) {
+          paintPinch(pinch, pinch.lastScale, true);
+          pinch = null;
+          setDragActive(false);
+        }
+      }
+      if (e.touches.length === 0) tail = false;
     };
 
+    // Capture phase: runs before Konva's own handlers on the inner canvas.
     const attach = () => {
       if (cancelled) return;
       const stage = stageRef.current;
       el = (stage?.container?.() as HTMLElement | undefined) ?? null;
       if (!el) { requestAnimationFrame(attach); return; }
-      el.addEventListener('touchstart', onStart, { passive: false });
-      el.addEventListener('touchmove', onMove, { passive: false });
-      el.addEventListener('touchend', onEnd, { passive: true });
-      el.addEventListener('touchcancel', onEnd, { passive: true });
+      el.addEventListener('touchstart', onStart, { passive: false, capture: true });
+      el.addEventListener('touchmove', onMove, { passive: false, capture: true });
+      el.addEventListener('touchend', onEnd, { passive: true, capture: true });
+      el.addEventListener('touchcancel', onEnd, { passive: true, capture: true });
     };
     attach();
     return () => {
       cancelled = true;
       if (!el) return;
-      el.removeEventListener('touchstart', onStart);
-      el.removeEventListener('touchmove', onMove);
-      el.removeEventListener('touchend', onEnd);
-      el.removeEventListener('touchcancel', onEnd);
+      el.removeEventListener('touchstart', onStart, true);
+      el.removeEventListener('touchmove', onMove, true);
+      el.removeEventListener('touchend', onEnd, true);
+      el.removeEventListener('touchcancel', onEnd, true);
     };
-  }, [isMobile, isActive, onChangeEl, setDragActive, onGestureStart, shapeRefs, pageW, pageH]);
+  }, [isActive, setDragActive, onGestureStart, shapeRefs, pageW, pageH]);
 
   useEffect(()=>{
     if (!fontsReady || !stageRef.current) return;
@@ -1487,6 +1795,7 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
 
   const selectedMeta = selectedId ? elements.find(e => e.id === selectedId) : null;
   const selectedType = selectedMeta?.type ?? null;
+  const positioningBg = !!isMobile && selectedType === 'background' && !!selectedMeta?.src;
   const selectedIsSticker = !!selectedMeta?.sticker;
   const selectedSlotLocked = !!selectedMeta && isLayoutSlotFrame(selectedMeta);
   useEffect(()=>{
@@ -1512,9 +1821,12 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
   const isItalic=toolbarStyle.includes('italic');
   const scriptFont = isEditorSingleCutFont(toolbarEl?.fontFamily);
   // Fixed portal dock — compact on mobile so it stays above the keyboard, not on the glyphs.
-  const TEXT_DOCK_H = isMobile ? 132 : 200;
+  const TEXT_DOCK_H = isMobile ? 150 : 200;
   const textDockRef = useRef<HTMLDivElement>(null);
   const [textDock, setTextDock] = useState({ left: 8, top: 8, width: 320 });
+  // Mobile editing field: fixed directly ABOVE the dock (portaled), so the
+  // text being written is never covered by its own settings or the keyboard.
+  const [mobileTaDock, setMobileTaDock] = useState<{ left: number; top: number; width: number } | null>(null);
   useLayoutEffect(() => {
     if (!editId || !editEl) return;
     const place = () => {
@@ -1527,12 +1839,20 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
       const viewBottom = viewTop + viewH;
       const GAP = 10;
       const measured = textDockRef.current?.getBoundingClientRect().height;
-      const dockH = Math.max(isMobile ? 110 : 160, Math.min(measured || TEXT_DOCK_H, TEXT_DOCK_H + 24));
-      // Mobile: pin just above the soft keyboard; keep it short so it doesn't cover the field.
+      const dockCap = isMobile ? 176 : TEXT_DOCK_H + 24;
+      const dockH = Math.max(isMobile ? 110 : 160, Math.min(measured || TEXT_DOCK_H, dockCap));
+      // Mobile: pin just above the soft keyboard; the editing field sits
+      // directly above the dock so settings never cover the text being written.
       if (isMobile) {
         const width = Math.max(240, viewW - 12);
         const top = Math.max(viewTop + 6, viewBottom - dockH - 6);
         setTextDock({ left: viewLeft + 6, top, width });
+        const taH = Math.round(textareaRef.current?.getBoundingClientRect().height || 0) || 64;
+        const taTop = Math.max(viewTop + 6, top - taH - 8);
+        setMobileTaDock(prev => {
+          const next = { left: viewLeft + 14, top: taTop, width: Math.max(220, width - 16) };
+          return prev && prev.left === next.left && prev.top === next.top && prev.width === next.width ? prev : next;
+        });
         return;
       }
       const width = Math.min(340, Math.max(280, viewW - 24));
@@ -1602,6 +1922,71 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
     const hit = findPhotoDropTarget(elements, x, y);
     setDropTargetId(hit?.id ?? null);
   }, [clientToDesign, elements, onDropPhoto]);
+
+  // Inline editor field. Desktop: overlays the glyphs on the page (unchanged).
+  // Mobile: portaled fixed field directly above the format dock with a ≥16px
+  // font (no iOS focus-zoom, never hidden under dock/keyboard).
+  const textareaNode = (editEl && editId) ? (
+    <textarea ref={textareaRef} value={editText}
+      placeholder={chipLang==='sq'?'Shto tekstin tënd...':'Your text here...'}
+      onChange={onEditTextChange}
+      onKeyDown={e=>{
+        if(e.key==='Escape'){e.preventDefault();setEditId(null);textSeedRef.current=false;}
+        if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();commitEdit();}
+      }}
+      onBlur={e=>{
+        // Commit only when focus leaves both the field and the portaled dock.
+        const next = e.relatedTarget as Node | null;
+        const dock = document.getElementById('editor-text-dock');
+        if (dock && next && dock.contains(next)) return;
+        setTimeout(() => {
+          const active = document.activeElement;
+          if (active && (active === textareaRef.current || dock?.contains(active))) return;
+          commitEdit();
+        }, 10);
+      }}
+      enterKeyHint="done"
+      autoCapitalize="sentences"
+      autoCorrect="on"
+      style={{
+        position: isMobile ? 'fixed' : 'absolute',
+        pointerEvents:'all',
+        ...(isMobile ? {
+          left: mobileTaDock?.left ?? 8,
+          top: mobileTaDock?.top ?? '52dvh',
+          width: mobileTaDock?.width ?? 'calc(100vw - 16px)',
+          // Below the dock (z80) so its upward-opening font panel paints over
+          // the field instead of under it; they never overlap by construction.
+          zIndex: 79,
+        } : {
+          left: editEl.x*scX, top: editEl.y*scY,
+          width: editEl.w*scX,
+        }),
+        minHeight: isMobile ? Math.max(52, Math.min(132, editEl.h*scY)) : Math.max(editEl.h*scY,32),
+        fontSize: isMobile ? Math.max(16, (editEl.fontSize||20)*scX) : (editEl.fontSize||20)*scX,
+        fontFamily:normalizeEditorFont(editEl.fontFamily),
+        fontStyle:canvasFontStyle(editEl.fontFamily, editEl.fontStyle).includes('italic')?'italic':'normal',
+        fontWeight:canvasFontStyle(editEl.fontFamily, editEl.fontStyle).includes('bold')?'bold':'normal',
+        color:editEl.fill||'#1a1a1a',
+        textAlign:(editEl.align||'center') as any,
+        lineHeight:editEl.lineHeight??1.2,
+        letterSpacing:`${editEl.letterSpacing??0}px`,
+        background: isMobile ? (isLightColor(editEl.fill) ? '#2b2b2b' : '#ffffff') : 'rgba(255,255,255,0.06)',
+        border:'2px solid rgba(59,130,246,0.88)',
+        borderRadius: isMobile ? 12 : 4,
+        padding:Math.round(6*scX),
+        opacity: isMobile ? 1 : (editEl.opacity ?? 1),
+        resize:'none', outline:'none',
+        boxSizing:'border-box',
+        overflowX:'hidden', overflowY: isMobile ? 'auto' : 'hidden',
+        maxHeight: isMobile ? 'min(132px, 26dvh)' : undefined,
+        boxShadow: isMobile ? '0 10px 30px rgba(0,0,0,0.18)' : undefined,
+        WebkitUserSelect:'text', userSelect:'text',
+        WebkitOverflowScrolling:'touch',
+        caretColor: editEl.fill || '#1a1a1a',
+      }}
+    />
+  ) : null;
 
   // Clip stage bleed so (1) mobile scroll parents don't pan the "paper" sideways
   // and (2) desktop left-page canvas can't paint a dark band over the spine/right page.
@@ -1693,13 +2078,16 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
         scaleX={scX}
         scaleY={scY}
         style={{ position: 'absolute', left: -bleedPxX, top: -bleedPxY, background: 'transparent' }}
-        pixelRatio={Math.min(window.devicePixelRatio ?? 1, isMobile ? 1.5 : 2)}
+        pixelRatio={Math.min(window.devicePixelRatio ?? 1, 2)}
         onMouseDown={(e:any)=>{if(e.target===e.target.getStage()){if(editId)commitEdit();onSelectId(null);}}}
         onTouchStart={(e:any)=>{if(e.target===e.target.getStage()){if(editId)commitEdit();onSelectId(null);}}}>
         <Layer x={PAGE_BLEED} y={PAGE_BLEED}>
           {/* Paper only inside the page — bleed stays transparent (avoids a dark spine strip). */}
           <Rect x={0} y={0} width={DESIGN_W} height={canvasH} fill={PAPER_COLOR} listening={false}/>
           {elements.map(el => {
+            // One stable wrapper per element: while a cover background is being
+            // positioned on mobile, touches pass through whatever sits on top.
+            const node = (() => {
             if (el.type === 'background') {
               return (
                 <KBgEl key={el.id} el={el} canvasH={canvasH}
@@ -1736,7 +2124,8 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
                   shapeRefs={shapeRefs} canvasH={canvasH}
                   photoAdjust={photoAdjustId===el.id}
                   onTogglePhotoAdjust={()=>{
-                    if (coverImageLetterbox(el) || el.sticker) return;
+                    // Layout slots always pan the photo — no mode to toggle.
+                    if (coverImageLetterbox(el) || el.sticker || isLayoutSlotFrame(el)) return;
                     setPhotoAdjustId(cur => cur===el.id ? null : el.id);
                     onSelectId(el.id);
                   }}
@@ -1758,6 +2147,10 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
               );
             }
             return null;
+            })();
+            return node && (
+              <Group key={el.id} listening={el.type === 'background' || !positioningBg}>{node}</Group>
+            );
           })}
           {page.pageNumber!==undefined && (
             <KonvaText x={0} y={canvasH-26} width={DESIGN_W} text={String(page.pageNumber)}
@@ -1818,64 +2211,17 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
         </Layer>
       </Stage>
 
-      {/* ── Inline text editor (textarea on page; format dock is portaled) ── */}
-      {editEl && editId && (
-        <div
-          style={{position:'absolute',inset:0,zIndex:28,pointerEvents:'none'}}
-        >
-          <textarea ref={textareaRef} value={editText}
-            placeholder={chipLang==='sq'?'Shto tekstin tënd...':'Your text here...'}
-            onChange={e=>{
-              if (textSeedRef.current) textSeedRef.current = false;
-              const next = e.target.value;
-              setEditText(next);
-              const ta=e.target; ta.style.height='auto'; ta.style.height=ta.scrollHeight+'px';
-              const newH=Math.max(editMinHRef.current,ta.scrollHeight/scY);
-              if (Math.abs(newH-editEl!.h)>0.5) onChangeEl(editId!,{h:newH});
-            }}
-            onKeyDown={e=>{
-              if(e.key==='Escape'){e.preventDefault();setEditId(null);textSeedRef.current=false;}
-              if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();commitEdit();}
-            }}
-            onBlur={e=>{
-              // Commit only when focus leaves both the field and the portaled dock.
-              const next = e.relatedTarget as Node | null;
-              const dock = document.getElementById('editor-text-dock');
-              if (dock && next && dock.contains(next)) return;
-              setTimeout(() => {
-                const active = document.activeElement;
-                if (active && (active === textareaRef.current || dock?.contains(active))) return;
-                commitEdit();
-              }, 10);
-            }}
-            enterKeyHint="done"
-            autoCapitalize="sentences"
-            autoCorrect="on"
-            style={{
-              position:'absolute', pointerEvents:'all',
-              left:editEl.x*scX, top:editEl.y*scY,
-              width:editEl.w*scX, minHeight:Math.max(editEl.h*scY,32),
-              fontSize:(editEl.fontSize||20)*scX,
-              fontFamily:normalizeEditorFont(editEl.fontFamily),
-              fontStyle:canvasFontStyle(editEl.fontFamily, editEl.fontStyle).includes('italic')?'italic':'normal',
-              fontWeight:canvasFontStyle(editEl.fontFamily, editEl.fontStyle).includes('bold')?'bold':'normal',
-              color:editEl.fill||'#1a1a1a',
-              textAlign:(editEl.align||'center') as any,
-              lineHeight:editEl.lineHeight??1.2,
-              letterSpacing:`${editEl.letterSpacing??0}px`,
-              background:'rgba(255,255,255,0.06)',
-              border:'2px solid rgba(59,130,246,0.88)',
-              borderRadius:4, padding:Math.round(6*scX),
-              opacity: editEl.opacity ?? 1,
-              resize:'none', outline:'none',
-              boxSizing:'border-box', overflow:'hidden',
-              WebkitUserSelect:'text', userSelect:'text',
-              WebkitOverflowScrolling:'touch',
-              caretColor: editEl.fill || '#1a1a1a',
-            }}
-          />
-        </div>
-      )}
+      {/* ── Inline text editor — desktop overlays the page; mobile is a fixed
+          field above the format dock (see textareaNode). Format dock portaled. ── */}
+      {editEl && editId && (isMobile
+        ? createPortal(textareaNode, document.body)
+        : (
+          <div
+            style={{position:'absolute',inset:0,zIndex:28,pointerEvents:'none'}}
+          >
+            {textareaNode}
+          </div>
+        ))}
 
       {editEl && editId && createPortal(
           <div
@@ -1886,7 +2232,7 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
               left: textDock.left,
               top: textDock.top,
               width: textDock.width,
-              maxHeight: isMobile ? 'min(138px, 30dvh)' : 'min(240px, 46dvh)',
+              maxHeight: isMobile ? 'min(176px, 38dvh)' : 'min(240px, 46dvh)',
               overflowY: 'auto',
               WebkitOverflowScrolling: 'touch',
               boxSizing: 'border-box',
@@ -2009,10 +2355,11 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
                 }}
                 onBlur={() => setTimeout(() => textareaRef.current?.focus(), 15)}
                 style={{
-                  width: isMobile ? 40 : 52,
-                  height: isMobile ? 28 : 36,
+                  width: isMobile ? 44 : 52,
+                  height: isMobile ? 32 : 36,
                   textAlign: 'center',
-                  fontSize: isMobile ? 12 : 14,
+                  // ≥16px on mobile: iOS Safari zooms the page on focus below that.
+                  fontSize: isMobile ? 16 : 14,
                   fontWeight: 700,
                   border: '1px solid #e6e6e6',
                   borderRadius: isMobile ? 8 : 10,
@@ -2236,25 +2583,100 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
 
       {/* ── Image / text chrome — delete + opacity + Move / Adjust-photo ── */}
       {isActive && selectedId && !editId && (()=>{
-        const sel=elements.find(e=>e.id===selectedId&&(e.type==='image'||e.type==='text'||e.type==='placeholder'||e.type==='shape'));
+        const sel=elements.find(e=>e.id===selectedId&&(e.type==='image'||e.type==='text'||e.type==='placeholder'||e.type==='shape'||(e.type==='background'&&!!e.src)));
         if (!sel) return null;
         const bx=Math.min(Math.max((sel.x+sel.w)*scX, 28), pageW-4);
         const by=Math.max(sel.y*scY-14, 4);
-        const isImg = sel.type === 'image' && !!sel.src;
-        const adjusting = photoAdjustId === sel.id;
         const slotLocked = isLayoutSlotFrame(sel);
-        // Landmark/contain cutouts can't pan; everything else can (cropZoom unlocks corners).
-        const adjustDisabled = !isImg || coverImageLetterbox(sel) || !!sel.sticker;
-        const barLeft = Math.max(4, Math.min(sel.x * scX, pageW - 220));
-        const barTop = Math.min(pageH - 40, (sel.y + sel.h) * scY + 8);
+        const isPhoto = sel.type === 'image' && !!sel.src && !sel.sticker;
+        const zoomable = canZoomPhoto(sel);
+        const isBg = sel.type === 'background';
+        const adjusting = photoAdjustId === sel.id;
+        const sq = chipLang === 'sq';
         const opacityPct = Math.round((sel.opacity ?? 1) * 100);
-        return (
+
+        const editBtn = sel.type === 'text' && (
+          <button
+            type="button"
+            onClick={() => beginEdit(sel)}
+            style={{
+              padding: isMobile ? '0 16px' : '6px 12px', height: isMobile ? 36 : undefined,
+              borderRadius: 999, border: 'none', cursor: 'pointer',
+              fontSize: isMobile ? 13 : 11, fontWeight: 700, background: '#1a1a1a', color: '#fff',
+              whiteSpace: 'nowrap', flexShrink: 0,
+            }}
+          >
+            {sq ? 'Ndrysho' : 'Edit'}
+          </button>
+        );
+        const modeBtn = (on: boolean, color: string): React.CSSProperties => ({
+          padding: isMobile ? '0 14px' : '5px 10px', height: isMobile ? 32 : undefined,
+          borderRadius: 999, border: 'none', cursor: 'pointer',
+          fontSize: isMobile ? 12 : 11, fontWeight: 600, whiteSpace: 'nowrap',
+          background: on ? color : 'transparent', color: on ? '#fff' : '#555',
+        });
+        // Free cover photos: drag moves the frame, or the photo inside it.
+        const modes = zoomable && !slotLocked && !isBg && (
+          <div style={{ display: 'flex', gap: 2, padding: 2, borderRadius: 999, background: '#f3f1ed', flexShrink: 0 }}>
+            <button type="button" onClick={() => setPhotoAdjustId(null)} style={modeBtn(!adjusting, '#1a1a1a')}
+              title={sq ? 'Lëviz kornizën në faqe' : 'Move the frame on the page'}>
+              {sq ? 'Lëviz' : 'Move'}
+            </button>
+            <button type="button" onClick={() => setPhotoAdjustId(sel.id)} style={modeBtn(adjusting, '#0D9488')}
+              title={sq ? 'Tërhiq foton brenda kornizës (dyklik / Esc)' : 'Drag photo inside the frame (double-click / Esc)'}>
+              {sq ? 'Rregullo foton' : 'Adjust photo'}
+            </button>
+          </div>
+        );
+        const cropAt = (z: number) => {
+          const target = photoCropTarget(stageRef.current, shapeRefs.current, sel, canvasH);
+          if (!target) return null;
+          return { target, crop: zoomPhotoCrop({
+            ...target, focusX: sel.cropFocusX, focusY: sel.cropFocusY, zoom: sel.cropZoom, nextZoom: z,
+          }) };
+        };
+        const zoomControl = zoomable && (
+          <PhotoZoomControl
+            key={sel.id}
+            zoom={sel.cropZoom ?? 1}
+            touch={!!isMobile}
+            lang={sq ? 'sq' : 'en'}
+            readoutRef={zoomReadoutRef}
+            onPreview={z => { const r = cropAt(z); if (r) paintPhotoCrop(r.target, r.crop); }}
+            onCommit={z => {
+              onChangeEl(sel.id, cropAt(z)?.crop ?? { cropZoom: z });
+              // Zoomed free photo: dragging should now move the photo itself.
+              if (!slotLocked && !isBg && z > 1) setPhotoAdjustId(sel.id);
+            }}
+          />
+        );
+        const opacityControl = !isBg && (
+          <label
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
+              fontSize: isMobile ? 12 : 10, fontWeight: 600, color: '#555',
+              ...(isMobile ? { flex: 1, minWidth: 0, height: 40 } : {}),
+            }}
+          >
+            {sq ? 'Tejduk.' : 'Opacity'}
+            <input
+              type="range" min={0} max={100} step={5}
+              value={opacityPct}
+              onChange={e => onChangeEl(sel.id, { opacity: Math.max(0, Math.min(1, Number(e.target.value) / 100)) })}
+              style={isMobile
+                ? { flex: 1, minWidth: 0, height: 40, accentColor: '#1a1a1a' }
+                : { width: 78, accentColor: '#1a1a1a' }}
+            />
+            <span style={{ minWidth: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{opacityPct}%</span>
+          </label>
+        );
+
+        const deleteChip = !slotLocked && !isBg && (
           <div ref={deleteBtnRef} style={{position:'absolute',inset:0,zIndex:45,pointerEvents:'none'}}>
-            {!slotLocked && (
             <div style={{position:'absolute',left:bx-14,top:by-14,pointerEvents:'all',display:'flex',gap:5}}>
               <button
                 onMouseDown={e=>{e.stopPropagation();e.preventDefault();onDelete?.();}}
-                title={chipLang==='sq'?'Fshi':'Delete'}
+                title={sq?'Fshi':'Delete'}
                 style={{
                   width:28,height:28,borderRadius:'50%',border:'2px solid rgba(255,255,255,0.9)',
                   background:'rgba(220,38,38,0.88)',color:'white',
@@ -2264,110 +2686,81 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
                 }}
               >✕</button>
             </div>
-            )}
-            <div
-              style={{
-                position:'absolute', left: barLeft, top: barTop,
-                pointerEvents:'all', display:'flex', gap:8, alignItems:'center',
-                padding:'3px 8px 3px 4px', borderRadius:999,
-                background:'rgba(255,255,255,0.96)',
-                border:'1px solid rgba(0,0,0,0.08)',
-                boxShadow:'0 4px 16px rgba(0,0,0,0.14)',
-                maxWidth: pageW - 8,
-              }}
-              onMouseDown={e=>e.stopPropagation()}
-              onPointerDown={e=>e.stopPropagation()}
-            >
-              {sel.type === 'text' && (
-                <button
-                  type="button"
-                  onClick={() => beginEdit(sel)}
-                  style={{
-                    padding: '6px 12px', borderRadius: 999, border: 'none', cursor: 'pointer',
-                    fontSize: 11, fontWeight: 700, background: '#1a1a1a', color: '#fff',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {chipLang === 'sq' ? 'Ndrysho' : 'Edit'}
-                </button>
-              )}
-              <label
-                style={{
-                  display:'flex', alignItems:'center', gap:6,
-                  fontSize:10, fontWeight:600, color:'#555', whiteSpace:'nowrap',
-                }}
-                title={chipLang==='sq'?'Tejdukshmëria':'Opacity'}
-              >
-                {chipLang==='sq'?'Tejduk.':'Opacity'} {opacityPct}%
-                <input
-                  type="range" min={0} max={100} step={5}
-                  value={opacityPct}
-                  onChange={e => onChangeEl(sel.id, { opacity: Math.max(0, Math.min(1, Number(e.target.value) / 100)) })}
-                  style={{ width: 78, accentColor: '#1a1a1a' }}
-                />
-              </label>
-            {isImg && !sel.sticker && (
-              <>
-                <span style={{width:1,height:16,background:'#e8e8e8',flexShrink:0}}/>
-                {!isLayoutSlotFrame(sel) && (
-                <button
-                  type="button"
-                  onClick={()=>setPhotoAdjustId(null)}
-                  title={chipLang==='sq'?'Lëviz kornizën në faqe':'Move the frame on the page'}
-                  style={{
-                    padding:'5px 10px', borderRadius:999, border:'none', cursor:'pointer',
-                    fontSize:11, fontWeight:600,
-                    background: !adjusting ? '#1a1a1a' : 'transparent',
-                    color: !adjusting ? '#fff' : '#555',
-                  }}
-                >
-                  {chipLang==='sq'?'Lëviz':'Move'}
-                </button>
-                )}
-                <button
-                  type="button"
-                  disabled={adjustDisabled}
-                  onClick={()=>{
-                    if (adjustDisabled) return;
-                    setPhotoAdjustId(sel.id);
-                  }}
-                  title={
-                    adjustDisabled
-                      ? (chipLang==='sq'?'Kjo grafikë nuk rregullohet brenda kornizës':'This graphic can’t be adjusted inside the frame')
-                      : (chipLang==='sq'?'Tërhiq foton brenda kornizës (dyklik / Esc)':'Drag photo inside the frame (double-click / Esc)')
-                  }
-                  style={{
-                    padding:'5px 10px', borderRadius:999, border:'none',
-                    cursor: adjustDisabled ? 'not-allowed' : 'pointer',
-                    fontSize:11, fontWeight:600,
-                    opacity: adjustDisabled ? 0.45 : 1,
-                    background: adjusting ? '#0D9488' : 'transparent',
-                    color: adjusting ? '#fff' : '#555',
-                  }}
-                >
-                  {chipLang==='sq'?'Rregullo foton':'Adjust photo'}
-                </button>
-                {(adjusting || isLayoutSlotFrame(sel)) && !adjustDisabled && (
-                  <label
-                    style={{
-                      display:'flex', alignItems:'center', gap:6, padding:'0 8px 0 4px',
-                      fontSize:10, fontWeight:600, color:'#555', whiteSpace:'nowrap',
-                    }}
-                    title={chipLang==='sq'?'Zmadho foton':'Zoom photo'}
-                  >
-                    {Math.round((sel.cropZoom ?? 1) * 100)}%
-                    <input
-                      type="range" min={100} max={300} step={5}
-                      value={Math.round((sel.cropZoom ?? 1) * 100)}
-                      onChange={e => onChangeEl(sel.id, { cropZoom: Math.max(1, Number(e.target.value) / 100) })}
-                      style={{ width: 72, accentColor: '#0D9488' }}
-                    />
-                  </label>
-                )}
-              </>
-            )}
-            </div>
           </div>
+        );
+
+        // Mobile: controls live in a dock above the tab bar, never on the page.
+        if (isMobile) {
+          const host = document.getElementById(MOBILE_DOCK_ID);
+          if (!host || (sel.type === 'placeholder')) return deleteChip || null;
+          const showOpacity = !zoomable || (dockOpacity && !isBg);
+          return (
+            <>
+              {deleteChip}
+              {createPortal(
+                <div
+                  style={{
+                    position: 'absolute', left: 0, right: 0, bottom: 0,
+                    padding: '8px 12px', background: '#fff',
+                    borderTop: '1px solid rgba(0,0,0,0.08)', borderRadius: '16px 16px 0 0',
+                    boxShadow: '0 -6px 20px rgba(0,0,0,0.10)',
+                    display: 'flex', flexDirection: 'column', gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36 }}>
+                    {editBtn}
+                    {modes}
+                    {zoomable && !modes && (
+                      <span style={{ fontSize: 12, color: '#777', minWidth: 0, lineHeight: 1.25 }}>
+                        {sq ? 'Tërhiq për ta lëvizur, me dy gishta zmadho' : 'Drag to move, pinch to zoom'}
+                      </span>
+                    )}
+                    <span style={{ flex: 1 }} />
+                    {zoomable && !isBg && (
+                      <button type="button" onClick={() => setDockOpacity(v => !v)}
+                        aria-pressed={showOpacity}
+                        aria-label={sq ? 'Tejdukshmëria' : 'Opacity'}
+                        style={{
+                          width: 36, height: 36, borderRadius: 999, border: 'none', flexShrink: 0,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          background: showOpacity ? '#1a1a1a' : '#f3f1ed', color: showOpacity ? '#fff' : '#555',
+                        }}>
+                        <Droplets size={16} />
+                      </button>
+                    )}
+                    <button type="button" onClick={() => onSelectId(null)}
+                      style={{
+                        height: 36, padding: '0 14px', borderRadius: 999, border: 'none', flexShrink: 0,
+                        background: '#f3f1ed', color: '#1a1a1a', fontSize: 13, fontWeight: 700,
+                      }}>
+                      {sq ? 'Gati' : 'Done'}
+                    </button>
+                  </div>
+                  {showOpacity ? opacityControl : zoomControl}
+                </div>,
+                host,
+              )}
+            </>
+          );
+        }
+
+        // Desktop backgrounds use their own side dock.
+        if (isBg) return null;
+        return (
+          <>
+            {deleteChip}
+            <SelectionBar x={sel.x * scX} y={sel.y * scY} h={sel.h * scY} pageW={pageW} pageH={pageH} hiddenRef={selBarRef}>
+              {editBtn}
+              {opacityControl}
+              {isPhoto && zoomable && (
+                <>
+                  <span style={{width:1,height:16,background:'#e8e8e8',flexShrink:0}}/>
+                  {modes}
+                  {zoomControl}
+                </>
+              )}
+            </SelectionBar>
+          </>
         );
       })()}
 
@@ -2407,13 +2800,14 @@ function PageCanvas({page,elements,selectedId,onSelectId,onChangeEl,onOpenPhotos
           >
             <span style={{
               width: 14, height: 14, borderRadius: 4, flexShrink: 0,
-              background: bg.src
-                ? `url(${bg.src}) center/cover`
-                : bg.bgGradientFrom
+              overflow: 'hidden',
+              background: bg.bgGradientFrom
                   ? `linear-gradient(135deg, ${bg.bgGradientFrom}, ${bg.bgGradientTo || '#fff'})`
                   : (bg.bgColor || '#EEE'),
               border: '1px solid rgba(0,0,0,0.12)',
-            }} />
+            }}>
+              {bg.src && <LocalPhotoImg src={bg.src} className="w-full h-full object-cover" />}
+            </span>
             {chipLang === 'sq' ? 'Sfondi' : 'Background'}
           </button>
         );
@@ -3325,8 +3719,10 @@ const COVER_GRADIENT_PRESETS: { from: string; to: string; dir: 'tb' | 'lr' | 'di
 
 function CoverBackgroundPanel({
   bg, photos, uploading, lang, compact,
-  onSetColor, onSetGradient, onSetPhoto, onUploadPhoto, onChangeCrop,
+  onSetColor, onSetGradient, onSetPhoto, onUploadPhoto, onChangeCrop, onPositionOnPage,
 }: {
+  /** Mobile: the sheet hides the page, so positioning happens after closing it. */
+  onPositionOnPage?: () => void;
   bg?: EditorElement | null;
   photos: string[];
   uploading: boolean;
@@ -3468,12 +3864,18 @@ function CoverBackgroundPanel({
           </button>
           {bg?.src && (
             <>
-              <p className="text-[10px] text-neutral-500 leading-snug">
+              {onPositionOnPage && (
+                <button type="button" onClick={onPositionOnPage}
+                  className="w-full h-11 rounded-xl bg-neutral-900 text-white text-[13px] font-semibold">
+                  {lang === 'sq' ? 'Pozicionoje dhe zmadhoje në faqe' : 'Position and zoom on page'}
+                </button>
+              )}
+              {!onPositionOnPage && <p className="text-[10px] text-neutral-500 leading-snug">
                 {lang === 'sq'
                   ? 'Tërhiq sfondin në faqe për ta pozicionuar. Rrit zoom për më shumë lëvizje.'
                   : 'Drag the background on the page to reposition. Increase zoom for more room to pan.'}
-              </p>
-              {onChangeCrop && (
+              </p>}
+              {onChangeCrop && !onPositionOnPage && (
                 <label className="block text-[10px] font-medium text-neutral-500">
                   {lang === 'sq' ? 'Zoom' : 'Zoom'} {Math.round((bg.cropZoom ?? 1) * 100)}%
                   <input type="range" min={100} max={300} step={5} className="w-full mt-1 accent-neutral-900"
@@ -3577,9 +3979,10 @@ const CoverBackgroundDock = React.forwardRef<HTMLElement, {
 
 function CoverBgMobileSheet({
   show, onClose, bg, photos, uploading, lang,
-  onSetColor, onSetGradient, onSetPhoto, onUploadPhoto, onChangeCrop,
+  onSetColor, onSetGradient, onSetPhoto, onUploadPhoto, onChangeCrop, onPositionOnPage,
 }: {
   show: boolean;
+  onPositionOnPage: () => void;
   onClose: () => void;
   bg?: EditorElement | null;
   photos: string[];
@@ -3622,6 +4025,7 @@ function CoverBgMobileSheet({
               onSetPhoto={onSetPhoto}
               onUploadPhoto={onUploadPhoto}
               onChangeCrop={onChangeCrop}
+              onPositionOnPage={onPositionOnPage}
             />
           </div>
         </motion.div>
@@ -4039,7 +4443,6 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
 }) {
   const createOrder=useCreateOrder();
   const queryClient=useQueryClient();
-  const {getToken}=useAuth();
   const [st,setSt]=useState<'idle'|'loading'|'done'|'error'>('idle');
   const [errMsg,setErrMsg]=useState<string>('');
   const [uploadProgress,setUploadProgress]=useState<{done:number;total:number}|null>(null);
@@ -4087,16 +4490,13 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
     };
   }, [busy]);
 
-  // Try auto-open once the real WhatsApp URL is ready. After long uploads most
-  // browsers block this — the green “Send on WhatsApp” button is the fallback.
+  // Auto-open WhatsApp as soon as the order and WhatsApp URL are ready.
+  // Uses location.assign on mobile (and when desktop popups are blocked) so
+  // browsers don't silently drop it after photo uploads.
   useEffect(() => {
     if (st !== 'done' || !waUrl || waOpened) return;
-    try {
-      const win = window.open(waUrl, '_blank', 'noopener,noreferrer');
-      if (win) setWaOpened(true);
-    } catch {
-      /* user must tap the button */
-    }
+    setWaOpened(true);
+    openWhatsAppUrl(waUrl);
   }, [st, waUrl, waOpened]);
 
   const go=async()=>{
@@ -4121,13 +4521,7 @@ function OrderModal({project,onClose,lang,flushSave,prepareForPrint,bookSize,fal
       const id=(o as any)?.id;
       if (!id) throw new Error('Order created but no id returned');
 
-      const token=getToken();
-      const headers:Record<string,string>={};
-      if (token) headers['Authorization']=`Bearer ${token}`;
-      const waRes=await fetch(`/api/orders/${id}/whatsapp?lang=${lang}`,{
-        headers,
-        credentials:'include',
-      });
+      const waRes=await authFetch(`/api/orders/${id}/whatsapp?lang=${lang}`);
       if (!waRes.ok){
         const body=await waRes.json().catch(()=>({}));
         throw new Error((body as any)?.error || `WhatsApp link failed (${waRes.status})`);
@@ -4553,18 +4947,24 @@ export default function Editor() {
   const prepareForPrint = useCallback(async (
     onProgress?: (done: number, total: number) => void,
   ) => {
+    const before = liveContent.current;
     const { pages, replacements } = await materializeLocalPhotosInPages(
-      liveContent.current,
+      before,
       { onProgress },
     );
     liveContent.current = pages;
     if (replacements.size > 0) {
       setPagesContent(pages);
       setPhotos((prev) => prev.map((s) => replacements.get(s) ?? s));
-      for (const pid of Object.keys(pages)) dirtyPages.current.add(Number(pid));
     }
-    // Guaranteed persist before createOrder queues the print PDF.
-    for (const pid of Object.keys(pages)) dirtyPages.current.add(Number(pid));
+    // Only pages whose photo srcs were actually rewritten need re-saving —
+    // re-sending the whole album JSON on every order was a large chunk of
+    // submit time. The order's flushSave still persists everything pending.
+    for (const pid of Object.keys(pages)) {
+      const prevJson = JSON.stringify(before[Number(pid)] || []);
+      const nextJson = JSON.stringify(pages[Number(pid)] || []);
+      if (prevJson !== nextJson) dirtyPages.current.add(Number(pid));
+    }
   }, []);
 
   useEffect(()=>{
@@ -4599,12 +4999,11 @@ export default function Editor() {
     return !pageHasPhotoLayout(pagesContent[activePageId] ?? []);
   }, [isOrdered, activePageId, activePageRole, pagesContent]);
 
-  // Cover ↔ inner: Designs only on outer covers; switch tab when page type changes.
+  // Inner pages have no Designs tab, so leave Designs → Layouts when moving
+  // off an outer cover. Outer covers support both Designs and Layouts.
   useEffect(() => {
     if (!activePageRole) return;
-    if (activePageRole === 'front_cover' || activePageRole === 'back_cover') {
-      setTab(prev => (prev === 'layouts' ? 'designs' : prev));
-    } else {
+    if (activePageRole !== 'front_cover' && activePageRole !== 'back_cover') {
       setTab(prev => (prev === 'designs' ? 'layouts' : prev));
     }
   }, [activePageRole]);
@@ -4620,6 +5019,8 @@ export default function Editor() {
     return (pagesContent[activePageId] ?? []).find(e => e.type === 'background') ?? null;
   }, [isCoverPage, activePageId, pagesContent]);
 
+  // Mobile: background sheet closed so the photo can be positioned on the page.
+  const [bgOnPage, setBgOnPage] = useState(false);
   const selectedIsBackground = !!(activeCoverBg && selectedId === activeCoverBg.id);
   const selectedIsLayoutSlot = useMemo(() => {
     if (!selectedId || !activePageId) return false;
@@ -4634,6 +5035,7 @@ export default function Editor() {
   // Don't stack the tools sheet over the cover-background sheet on mobile.
   useEffect(() => {
     if (selectedIsBackground) setShowSheet(false);
+    else setBgOnPage(false);
   }, [selectedIsBackground]);
 
   // Only pass the 2 pages of the current spread to SpreadView so React.memo
@@ -4896,18 +5298,30 @@ export default function Editor() {
     if (!files.length) return;
     setUploading(true);
     try {
-      const added: string[] = [];
-      for (const file of files) {
-        try {
-          const url = await storeBuilderPhoto(projectId, file);
-          added.push(url);
-        } catch (e) {
-          console.error('Local photo cache failed', e);
-          alert(uploadErrorMessage(e, lang==='sq'?'sq':'en'));
-          break;
-        }
-      }
+      // Small worker pool (was strictly sequential): compress+store up to 3
+      // photos at a time, keep the user's chosen order, stop starting new
+      // work after the first failure and surface exactly that error.
+      const results: (string | null)[] = new Array(files.length).fill(null);
+      let firstError: unknown = null;
+      let nextIdx = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(3, files.length) }, async () => {
+          while (!firstError && nextIdx < files.length) {
+            const myIdx = nextIdx++;
+            try {
+              results[myIdx] = await storeBuilderPhoto(projectId, files[myIdx]);
+            } catch (e) {
+              if (!firstError) firstError = e;
+            }
+          }
+        }),
+      );
+      const added = results.filter((r): r is string => !!r);
       if (added.length) setPhotos(prev => [...added, ...prev]);
+      if (firstError) {
+        console.error('Local photo cache failed', firstError);
+        alert(uploadErrorMessage(firstError, lang==='sq'?'sq':'en'));
+      }
     } finally {
       setUploading(false);
     }
@@ -5330,19 +5744,22 @@ export default function Editor() {
   },[updatePage,canvasH,isOrdered,spreads]);
 
   const applyLayout=useCallback((layoutId:string)=>{
-    if (isOrdered || !activePageId || !isEditablePaperRole(activePageRole)) return;
+    if (isOrdered || !activePageId || !activePageRole || isInsideLiningRole(activePageRole)) return;
     const layout=editorLayouts.find(l=>l.id===layoutId); if(!layout) return;
     const ts=Date.now();
-    // Keep free text + admin icon stickers when swapping layouts (photos use slots).
+    const cur=liveContent.current[activePageId]??[];
+    // Keep cover background underneath + free text / icon stickers / shapes on top.
     // Drop previous layout slots / locked layout text so replace is clean.
-    const keepFree=(liveContent.current[activePageId]??[]).filter(e=>
+    const isCover=activePageRole==='front_cover'||activePageRole==='back_cover';
+    const keepBg=isCover?cur.filter(e=>e.type==='background'):[];
+    const keepFree=cur.filter(e=>
       e.sticker || e.type==='shape' || (e.type==='text' && !isLayoutSlotFrame(e)) || (e.type==='image' && !isLayoutSlotFrame(e) && !e.sticker && (e.id||'').startsWith('img-')),
     );
     const newEls:EditorElement[]=layout.zones.map((z,i)=>layoutZoneToElement(z,canvasH,{
       id:`${layoutId}-${i}-${ts}`,
       lang,
     }));
-    updatePage(activePageId,[...newEls, ...keepFree]);
+    updatePage(activePageId,[...keepBg, ...newEls, ...keepFree]);
     setSelectedId(null);
     setLayoutGateOpen(false);
     setShowSheet(false);
@@ -6026,6 +6443,9 @@ export default function Editor() {
             pagesContent={pagesContent} canvasH={canvasH} lang={lang}
             readOnly={isOrdered}/>
           {isMobile && !isOrdered && (
+            <div id={MOBILE_DOCK_ID} className="relative flex-shrink-0" style={{ height: 0, zIndex: 30 }} />
+          )}
+          {isMobile && !isOrdered && (
             <div className="flex items-center border-t border-neutral-200 bg-white py-1 px-1 flex-shrink-0" style={{gap:2}}>
               {([
                 ...(isCoverPage ? [{id:'designs' as const, Icon:Wand2, label:lang==='sq'?'Dizajne':'Style'}] : []),
@@ -6057,7 +6477,8 @@ export default function Editor() {
 
       {isMobile && !isOrdered && (
         <CoverBgMobileSheet
-          show={selectedIsBackground}
+          show={selectedIsBackground && !bgOnPage}
+          onPositionOnPage={() => setBgOnPage(true)}
           onClose={() => setSelectedId(null)}
           bg={activeCoverBg}
           photos={photos}

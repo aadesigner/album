@@ -19,9 +19,22 @@ function parseErrorBody(raw: string): string {
   }
 }
 
-/** Upload a photo through the same path the builder, AI album, and studio use. */
-export async function uploadImageToApi(file: File, _token?: string | null): Promise<string> {
-  const compressed = await compressImageFile(file);
+/**
+ * Upload a photo through the same path the builder, AI album, and studio use.
+ * `skipCompression` is for order-time materialization: those blobs already went
+ * through compressImageFile when stored on-device, so re-decoding/re-encoding
+ * every 3400px photo here only adds minutes to album submit. Oversized or
+ * non-JPEG/PNG/WebP files still get compressed as before.
+ */
+export async function uploadImageToApi(
+  file: File,
+  _token?: string | null,
+  opts?: { skipCompression?: boolean },
+): Promise<string> {
+  const alreadyCompressed = !!opts?.skipCompression
+    && file.size <= 4 * 1024 * 1024
+    && /image\/(jpeg|png|webp)/i.test(file.type || '');
+  const compressed = alreadyCompressed ? file : await compressImageFile(file);
   const fd = new FormData();
   fd.append('file', compressed);
   // authFetch attaches a fresh access token (and retries once after refresh).

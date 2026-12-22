@@ -87,7 +87,7 @@ function SectionHeader({ icon: Icon, title, desc }: { icon: any; title: string; 
   );
 }
 
-const CATEGORY_ORDER = ['Wedding','Travel','Baby & Family','Friendship','Celebration','Modern','Portrait','Nature'];
+const CATEGORY_ORDER = ['Wedding','Travel','Baby & Family','Friendship','Modern','Portrait','Nature'];
 
 /** Normalize form values into the PATCH body — also used as a dirty fingerprint. */
 function buildSettingsPayload(values: any, hiddenIds: Set<string>) {

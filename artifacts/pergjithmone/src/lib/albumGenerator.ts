@@ -17,6 +17,7 @@ import {
   wallpaperSrc as resolveWallpaperUrl,
   designFrontElements,
   designBackElements,
+  normalizeMergedDesignCategory,
   type DE,
   type DesignDef,
   type LayoutDef,
@@ -69,7 +70,9 @@ const AI_CATEGORY_EXPAND: Record<string, string[]> = {
   Travel: ['Travel'],
   'Baby & Family': ['Baby & Family'],
   Celebration: ['Celebration'],
-  Friendship: ['Friendship'],
+  // Merged pool: catalogs are normalized to 'Friendship', but accept legacy
+  // 'Celebration' design rows too so no cover is ever lost.
+  Friendship: ['Friendship', 'Celebration'],
   Modern: ['Modern', 'Travel'],
   Portrait: ['Wedding'],
   Nature: ['Nature', 'Travel'],
@@ -130,6 +133,13 @@ const SPREAD_RECIPES: Record<string, [string, string][]> = {
     ['hero-r', 'two-h'],
     ['bordered-single', 'two-v'],
     ['two-h-4060', 'full'],
+    // Merged Celebration recipes (Miqësi & Festa = one category)
+    ['full', 'two-h'],
+    ['hero-r', 'two-v'],
+    ['triptych', 'full'],
+    ['two-h-6040', 'land-2port'],
+    ['grid4', 'bordered-single'],
+    ['two-h', 'hero-l'],
   ],
   Modern: [
     ['full', 'two-h'],
@@ -178,8 +188,9 @@ const CATEGORY_LAYOUT_BIAS: Record<string, Record<string, number>> = {
     '4 Photos': 0.9, '5-6 Photos': 0.3, Magazine: 0.9,
   },
   Friendship: {
-    '1 Photo': 1.4, 'Photo + Text': 1.2, '2 Photos': 1.45, '3 Photos': 1.1,
-    '4 Photos': 0.55, '5-6 Photos': 0.15, Magazine: 0.7,
+    // Merged Celebration bias (Miqësi & Festa = one category)
+    '1 Photo': 1.4, 'Photo + Text': 1.2, '2 Photos': 1.45, '3 Photos': 1.25,
+    '4 Photos': 0.9, '5-6 Photos': 0.3, Magazine: 0.9,
   },
   Modern: {
     '1 Photo': 1.35, 'Photo + Text': 0.85, '2 Photos': 1.3, '3 Photos': 1.2,
@@ -211,13 +222,20 @@ const CATEGORY_TONES: Record<string, { bg: string; fill: string; muted: string; 
   Locations: { bg: '#F7F2EA', fill: '#1A1A1A', muted: '#7A6A5A', accent: '#E0D4C4', paper: '#FFFFFF' },
 };
 
+/** 'Celebration' inputs (legacy callers/tests) plan as merged 'Friendship'. */
+export function canonicalAlbumCategory(categoryKey: string): string {
+  return normalizeMergedDesignCategory(categoryKey || '');
+}
+
 function designsForCategory(
   categoryKey: string,
   catalog?: DesignDef[] | null,
 ): DesignDef[] {
   const source = catalog?.length ? catalog : DESIGNS;
-  const keys = AI_CATEGORY_EXPAND[categoryKey] ?? (categoryKey ? [categoryKey] : ['Travel', 'Wedding']);
-  const filtered = source.filter((d) => keys.includes(d.category));
+  const canonicalKey = canonicalAlbumCategory(categoryKey);
+  const keys = (AI_CATEGORY_EXPAND[canonicalKey] ?? (canonicalKey ? [canonicalKey] : ['Travel', 'Wedding']))
+    .map((k) => normalizeMergedDesignCategory(k));
+  const filtered = source.filter((d) => keys.includes(normalizeMergedDesignCategory(d.category)));
   if (filtered.length) return filtered;
   const travel = source.filter((d) => d.category === 'Travel');
   return travel.length ? travel : source;
@@ -1007,7 +1025,7 @@ export function generateAlbum(
   catalogDesigns?: DesignDef[] | null,
 ): GeneratedAlbum {
   idCounter = 0;
-  const cat = categoryKey || 'Modern';
+  const cat = canonicalAlbumCategory(categoryKey) || 'Modern';
   const pool = shuffle(designsForCategory(cat, catalogDesigns));
   const canvasH = getCanvasHeight(bookSize?.widthCm, bookSize?.heightCm);
   const { frontUrl, backUrl, story: storyBase } = splitPhotoRoles(photoUrls);

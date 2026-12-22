@@ -93,6 +93,24 @@ const SHARP_FORMAT_TO_MIME: Record<string, string> = {
   bmp: "image/bmp",
 };
 
+const FORMAT_EXT: Record<string, string> = {
+  jpeg: ".jpg", png: ".png", webp: ".webp", gif: ".gif", tiff: ".tiff", bmp: ".bmp",
+};
+
+/**
+ * Name a file we keep as-is after its real format. Phone pickers send names
+ * with no extension, a wrong one, or characters the serve route rejects, and
+ * such a file would upload fine but never display.
+ */
+function withSafeExtension(filePath: string, format: string): string {
+  const ext = FORMAT_EXT[format];
+  const dir = path.dirname(filePath);
+  const stem = path.basename(filePath).split(".")[0];
+  const target = path.join(dir, `${stem}${ext ?? ".jpg"}`);
+  if (target !== filePath) fs.renameSync(filePath, target);
+  return target;
+}
+
 /** Source formats we convert to JPEG/PNG for the editor and print PDF. */
 const CONVERTIBLE_FORMATS = new Set(Object.keys(SHARP_FORMAT_TO_MIME));
 
@@ -103,6 +121,19 @@ const CONVERTIBLE_FORMATS = new Set(Object.keys(SHARP_FORMAT_TO_MIME));
 // 21×28 cm @ 300 DPI needs ~2480×3307 — keep headroom so full-bleed never upscales.
 const MAX_DIMENSION = 3400;
 const JPEG_QUALITY = 88;
+// JPEGs at/under print size and the client's compressed-size cap need no
+// server re-encode (the browser already resized + encoded them at store
+// time). Serving them directly also skips the serialized compression queue,
+// which dominated album-submit latency on multi-photo orders.
+const FAST_PATH_MAX_BYTES = 4 * 1024 * 1024;
+
+type UploadMeta = {
+  format?: string;
+  width?: number;
+  height?: number;
+  hasAlpha?: boolean;
+  orientation?: number;
+};
 
 /** Serialize sharp compress so multi-upload bursts don't spike Railway RAM. */
 let compressChain: Promise<unknown> = Promise.resolve();
@@ -118,7 +149,32 @@ function withCompressLock<T>(fn: () => Promise<T>): Promise<T> {
 async function compressUpload(
   filePath: string,
   detectedFormat: string,
+  preMeta?: UploadMeta,
 ): Promise<{ finalPath: string; width: number; height: number }> {
+  // Fast path: already print-ready JPEG (client-compressed at store time).
+  // EXIF orientation must already be baked in (orientation 1/absent) —
+  // otherwise the rotate() below still needs to run. Anything else falls
+  // through to the full serialized compression unchanged.
+  if (detectedFormat === "jpeg" && (!preMeta || preMeta.format === "jpeg")) {
+    try {
+      const meta = preMeta ?? (await sharp(filePath, { failOn: "none" }).metadata());
+      const w = meta.width || 0;
+      const h = meta.height || 0;
+      const orientOk = meta.orientation === undefined || meta.orientation === 1;
+      const { size } = fs.statSync(filePath);
+      if (
+        !meta.hasAlpha
+        && orientOk
+        && w > 0 && h > 0
+        && w <= MAX_DIMENSION && h <= MAX_DIMENSION
+        && size <= FAST_PATH_MAX_BYTES
+      ) {
+        return { finalPath: withSafeExtension(filePath, "jpeg"), width: w, height: h };
+      }
+    } catch {
+      /* fall through to full compression */
+    }
+  }
   return withCompressLock(async () => {
     const dir = path.dirname(filePath);
     const base = path.basename(filePath, path.extname(filePath));
@@ -133,7 +189,7 @@ async function compressUpload(
     let outputExt = ".jpg";
     if (format === "gif" && !hasAlpha) {
       return {
-        finalPath: filePath,
+        finalPath: withSafeExtension(filePath, "gif"),
         width: metadata.width || 0,
         height: metadata.height || 0,
       };
@@ -219,13 +275,16 @@ router.post(
     // string on commas made `image/jpeg` never match, so every photo failed.
     let detectedFormat: string | undefined;
     let detectedMime: string | undefined;
+    let detectedMeta: UploadMeta | undefined;
     try {
       const metadata = await sharp(req.file.path, { failOn: "none" }).metadata();
       detectedFormat = metadata.format;
+      detectedMeta = metadata;
       detectedMime = detectedFormat ? SHARP_FORMAT_TO_MIME[detectedFormat] : undefined;
     } catch {
       detectedFormat = undefined;
       detectedMime = undefined;
+      detectedMeta = undefined;
     }
     if (!detectedFormat) {
       try {
@@ -253,6 +312,7 @@ router.post(
       const { finalPath, width, height } = await compressUpload(
         req.file.path,
         detectedFormat,
+        detectedMeta,
       );
       const filename = path.basename(finalPath);
       res.json({
@@ -271,9 +331,10 @@ router.post(
         return;
       }
       // Fall back to the untouched original rather than losing the upload.
+      const kept = path.basename(withSafeExtension(req.file.path, detectedFormat));
       res.json({
-        url: `/api/uploads/files/${req.file.filename}`,
-        filename: req.file.filename,
+        url: `/api/uploads/files/${kept}`,
+        filename: kept,
         width: null,
         height: null,
       });
@@ -293,6 +354,8 @@ router.get("/uploads/files/:filename", (req, res): void => {
   }
   const filePath = uploadFilePathCandidates(raw).find((p) => fs.existsSync(p));
   if (!filePath) {
+    // Never let a CDN or browser remember a miss.
+    res.setHeader("Cache-Control", "no-store");
     res.status(404).json({ error: "File not found" });
     return;
   }

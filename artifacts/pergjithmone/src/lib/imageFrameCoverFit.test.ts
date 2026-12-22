@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { imageFrameCoverFit, imageFrameFocusFromOffset, PHOTO_CORNER_ZOOM, minPhotoAdjustZoom } from './designs';
+import { imageFrameCoverFit, imageFrameFocusFromOffset, PHOTO_CORNER_ZOOM, PHOTO_MAX_ZOOM, minPhotoAdjustZoom, zoomPhotoCrop } from './designs';
 
 describe('imageFrameCoverFit', () => {
   it('landscape photo in square frame can pan horizontally only', () => {
@@ -69,6 +69,43 @@ describe('minPhotoAdjustZoom', () => {
     const fit = imageFrameCoverFit(1000, 1000, 120, 120, 0.5, 0.5, z);
     expect(fit.maxOffX).toBeGreaterThanOrEqual(40);
     expect(fit.maxOffY).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe('zoomPhotoCrop', () => {
+  const box = { naturalW: 2000, naturalH: 1000, frameW: 400, frameH: 400 };
+  /** Photo pixel shown at a frame point. */
+  const under = (focusX: number, focusY: number, zoom: number, p: { x: number; y: number }) => {
+    const f = imageFrameCoverFit(2000, 1000, 400, 400, focusX, focusY, zoom);
+    return { x: (f.offX + p.x) / f.scale, y: (f.offY + p.y) / f.scale };
+  };
+
+  it('keeps the photo point under the fingers in place', () => {
+    const anchor = { x: 120, y: 300 };
+    const start = under(0.4, 0.5, 1.5, anchor);
+    const c = zoomPhotoCrop({ ...box, focusX: 0.4, focusY: 0.5, zoom: 1.5, nextZoom: 2.4, anchor });
+    const end = under(c.cropFocusX, c.cropFocusY, c.cropZoom, anchor);
+    expect(end.x).toBeCloseTo(start.x);
+    expect(end.y).toBeCloseTo(start.y);
+  });
+
+  it('follows a pinch whose midpoint moves', () => {
+    const anchor = { x: 200, y: 200 };
+    const to = { x: 230, y: 180 };
+    const start = under(0.5, 0.5, 1.5, anchor);
+    const c = zoomPhotoCrop({ ...box, zoom: 1.5, nextZoom: 2, anchor, to });
+    const end = under(c.cropFocusX, c.cropFocusY, c.cropZoom, to);
+    expect(end.x).toBeCloseTo(start.x);
+    expect(end.y).toBeCloseTo(start.y);
+  });
+
+  it('stays within the zoom range and never leaves the frame uncovered', () => {
+    expect(zoomPhotoCrop({ ...box, nextZoom: 0.2 }).cropZoom).toBe(1);
+    expect(zoomPhotoCrop({ ...box, nextZoom: 99 }).cropZoom).toBe(PHOTO_MAX_ZOOM);
+    const c = zoomPhotoCrop({ ...box, focusX: 0, focusY: 0, zoom: 3, nextZoom: 1 });
+    expect(c.cropFocusX).toBeGreaterThanOrEqual(0);
+    expect(c.cropFocusX).toBeLessThanOrEqual(1);
+    expect(c.cropFocusY).toBe(0);
   });
 });
 

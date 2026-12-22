@@ -125,6 +125,25 @@ export function loadCachedImage(src: string): Promise<CachedBitmap> {
   return next;
 }
 
+const RETRY_DELAYS_MS = [800, 2500, 6000];
+
+/** loadCachedImage, retried: one network hiccup must not leave a hole in the album. */
+export async function loadCachedImageWithRetry(
+  src: string,
+  isCancelled: () => boolean = () => false,
+): Promise<CachedBitmap> {
+  for (let i = 0; ; i++) {
+    try {
+      return await loadCachedImage(src);
+    } catch (err) {
+      const delay = RETRY_DELAYS_MS[i];
+      if (delay === undefined || isCancelled()) throw err;
+      await new Promise((r) => setTimeout(r, delay));
+      if (isCancelled()) throw err;
+    }
+  }
+}
+
 /** Shared decoded bitmap for Konva — same photo is not decoded again per slot. */
 export function useCachedImage(src?: string | null): CachedBitmap | undefined {
   const url = src ? (resolvePublicImageSrc(src) || src) : '';
@@ -143,10 +162,24 @@ export function useCachedImage(src?: string | null): CachedBitmap | undefined {
       return;
     }
     let cancelled = false;
-    loadCachedImage(url)
-      .then((el) => { if (!cancelled) setImg(el); })
-      .catch(() => { if (!cancelled) setImg(undefined); });
-    return () => { cancelled = true; };
+    let failed = false;
+    const load = () => {
+      failed = false;
+      loadCachedImageWithRetry(url, () => cancelled)
+        .then((el) => { if (!cancelled) setImg(el); })
+        .catch(() => {
+          if (cancelled) return;
+          failed = true;
+          setImg(undefined);
+        });
+    };
+    const onOnline = () => { if (failed) load(); };
+    load();
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', onOnline);
+    };
   }, [url]);
 
   return img;

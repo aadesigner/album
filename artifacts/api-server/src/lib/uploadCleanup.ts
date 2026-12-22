@@ -30,7 +30,22 @@ export function extractUploadFilenamesFromPages(
   return [...found];
 }
 
-/** Delete uploaded image files from disk (best-effort). */
+/** Names from `filenames` that none of the given stored texts point at. */
+export function filterUnreferencedUploads(
+  filenames: string[],
+  references: Iterable<string | null | undefined>,
+): string[] {
+  const used = new Set<string>();
+  for (const text of references) {
+    for (const name of extractUploadFilenamesFromText(String(text || ""))) used.add(name);
+  }
+  return filenames.filter((name) => !used.has(name));
+}
+
+/**
+ * Delete uploaded image files from disk (best-effort). For album photos use
+ * deleteAlbumUploadFiles, which protects files shared with the rest of the site.
+ */
 export function deleteUploadFiles(filenames: string[]): number {
   let removed = 0;
   for (const name of filenames) {

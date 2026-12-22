@@ -12,6 +12,7 @@ All Konva Stage dimensions are in `DESIGN_W × DESIGN_H` (600×800). Display siz
 - **Color picker bug fix**: use `key={\`${editId}-${toolbarEl?.fill}\`}` + `defaultValue` so input re-mounts when element changes. `onChange` (not `onInput`) fires correctly.
 - Font picker uses `onMouseDown` + `e.preventDefault()` to avoid blurring the textarea before the font applies.
 - `onBlur={()=>setTimeout(commitEdit,150)}` on textarea gives 150ms grace for toolbar clicks.
+- **Mobile text editing**: the textarea is portaled to a `position:fixed` field pinned directly ABOVE the format dock (dock pinned above the soft keyboard via `visualViewport` in the same `place()` layout effect), with font-size ≥16px so iOS doesn't zoom on focus. Settings sit BELOW the text being written — never covering it. Page-box height growth on mobile is estimated from page-box wrapping (chars/line × lineHeight), not the sheet field's scrollHeight (different width).
 - Background color removed from toolbar (always white paper).
 
 ## Font Loading

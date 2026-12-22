@@ -48,7 +48,7 @@ import {
   stripUploadSrcsFromContentJson,
   zipEntryName,
 } from "../lib/albumUploadImages";
-import { deleteUploadFiles } from "../lib/uploadCleanup";
+import { deleteAlbumUploadFiles } from "../lib/sharedUploads";
 import { streamStoreZip } from "../lib/zipStoreStream";
 import {
   ADMIN_STATS_TZ,
@@ -1141,7 +1141,7 @@ router.delete(
       .where(inArray(projectPagesTable.projectId, projectIds));
 
     const names = collectUploadFilenamesFromPages(pages.map((p) => p.contentJson));
-    const filesRemoved = deleteUploadFiles(names);
+    const filesRemoved = await deleteAlbumUploadFiles(names, projectIds);
 
     let slotsCleared = 0;
     for (const page of pages) {

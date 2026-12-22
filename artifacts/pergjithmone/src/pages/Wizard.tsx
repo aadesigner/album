@@ -20,7 +20,7 @@ import { ResponsiveDesignCatalogThumb } from '@/components/PageThumb';
 import { SEOMeta } from '@/components/SEOMeta';
 import { useToast } from '@/hooks/use-toast';
 import { CategoryCoverImg, coverPressable } from '@/components/CategoryCoverImg';
-import { DEFAULT_CATEGORIES } from '@/lib/categoryImages';
+import { DEFAULT_CATEGORIES, dedupeMergedCategories } from '@/lib/categoryImages';
 import { wizardEntryFromSearch } from '@/lib/wizardEntry';
 import { createProjectErrorMessage } from '@/lib/projectErrors';
 import { ensureEditorFonts } from '@/lib/editorFonts';
@@ -578,7 +578,7 @@ export default function Wizard() {
                   </div>
                 ) : (
                   <div className="flex flex-wrap justify-center gap-3 md:gap-4">
-                    {categories?.map((cat: any, idx: number) => {
+                    {dedupeMergedCategories(categories as any[]).map((cat: any, idx: number) => {
                       return (
                         <motion.div
                           key={cat.id}

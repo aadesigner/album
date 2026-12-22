@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { loadCachedImage, peekCachedImage, resetImageCacheForTests } from './imageCache';
+import { loadCachedImage, loadCachedImageWithRetry, peekCachedImage, resetImageCacheForTests } from './imageCache';
 
 function fakeImage() {
   const store: { src: string; onload: (() => void) | null; onerror: (() => void) | null } = {
@@ -92,6 +92,35 @@ describe('imageCache', () => {
     await loadCachedImage('http://localhost:8787/api/uploads/files/a.jpg');
     expect(seen).toEqual(['/api/uploads/files/a.jpg']);
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { failures: 2, loads: true },
+    { failures: 99, loads: false },
+  ])('retries a failing image ($failures failures)', async ({ failures, loads }) => {
+    vi.useFakeTimers();
+    let requests = 0;
+    class FakeImage {
+      crossOrigin = '';
+      decoding = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        requests += 1;
+        const ok = requests > failures;
+        queueMicrotask(() => (ok ? this.onload?.() : this.onerror?.()));
+      }
+    }
+    vi.stubGlobal('Image', FakeImage);
+    try {
+      const result = loadCachedImageWithRetry('/api/uploads/files/icon.png').then(() => true, () => false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toBe(loads);
+      expect(requests).toBe(loads ? 3 : 4);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('falls back to /api/designs when the static cover 404s', async () => {

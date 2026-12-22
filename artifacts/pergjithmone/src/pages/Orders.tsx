@@ -7,6 +7,8 @@ import { sq as sqLocale } from 'date-fns/locale';
 import { Button } from '@/components/ui/button';
 import { Package, ExternalLink, Loader2 } from 'lucide-react';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { authFetch } from '@/lib/authFetch';
+import { openWhatsAppUrl } from '@/lib/openWhatsApp';
 
 export default function Orders() {
   const { lang } = useLanguage();
@@ -17,18 +19,16 @@ export default function Orders() {
     if (waBusyId != null) return;
     setWaBusyId(orderId);
     try {
-      const r = await fetch(`/api/orders/${orderId}/whatsapp?lang=${lang}`, {
-        credentials: 'include',
-      });
+      const r = await authFetch(`/api/orders/${orderId}/whatsapp?lang=${lang}`);
       if (!r.ok) throw new Error('WhatsApp link failed');
       const body = await r.json() as { url?: string };
       if (!body.url) throw new Error('Missing WhatsApp URL');
-      window.open(body.url, '_blank', 'noopener,noreferrer');
       void fetch('/api/analytics/track', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ event: 'wp_click', path: `/orders/${orderId}` }),
       }).catch(() => {});
+      openWhatsAppUrl(body.url);
     } catch {
       alert(lang === 'sq'
         ? 'Nuk u hap WhatsApp. Provo përsëri.'

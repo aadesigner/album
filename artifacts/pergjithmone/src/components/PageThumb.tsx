@@ -8,7 +8,7 @@ import { isStrokeOnlyShape, shapePathForElement } from '@/lib/shapes';
 import { useEditorFontsReady, ensureEditorFonts, normalizeEditorFont, isEditorSingleCutFont } from '@/lib/editorFonts';
 import { resolvePublicImageSrc } from '@/lib/categoryImages';
 import {
-  designApiFallback, loadCachedImage, bitmapWidth, bitmapHeight, type CachedBitmap,
+  designApiFallback, loadCachedImageWithRetry, bitmapWidth, bitmapHeight, type CachedBitmap,
 } from '@/lib/imageCache';
 import { isLocalPhotoSrc, resolveDisplayUrl } from '@/lib/localPhotoStore';
 
@@ -42,7 +42,7 @@ function ThumbImg({
     let cancelled = false;
     let blobUrl: string | null = null;
     setDisplay('');
-    void loadCachedImage(src).then((bmp: CachedBitmap) => {
+    void loadCachedImageWithRetry(src, () => cancelled).then((bmp: CachedBitmap) => {
       if (cancelled) return;
       const w = bitmapWidth(bmp);
       const h = bitmapHeight(bmp);
@@ -73,7 +73,7 @@ function ThumbImg({
       setDisplay('');
       void resolveDisplayUrl(src).then((url) => {
         if (!cancelled) setDisplay(url || '');
-      });
+      }).catch(() => { /* leave blank */ });
       return () => { cancelled = true; };
     }
     setDisplay(resolvePublicImageSrc(src) || src);
@@ -195,6 +195,8 @@ export const PageThumb = React.memo(function PageThumb({
                     position: 'absolute', inset: 0, width: '100%', height: '100%',
                     objectFit: 'cover',
                     objectPosition: `${(el.cropFocusX ?? 0.5) * 100}% ${(el.cropFocusY ?? 0.5) * 100}%`,
+                    transform: (el.cropZoom ?? 1) > 1 ? `scale(${el.cropZoom})` : undefined,
+                    transformOrigin: `${(el.cropFocusX ?? 0.5) * 100}% ${(el.cropFocusY ?? 0.5) * 100}%`,
                     display: 'block', pointerEvents: 'none',
                   }}
                 />
