@@ -151,6 +151,43 @@ describe("renderProjectPdf – page dimensions", () => {
     expect(doc.getPages()).toHaveLength(6);
   }, 30_000);
 
+  it("keeps Paris landmark cutouts on the cover color instead of a white plate", async () => {
+    const output = tmpPdf("paris-landmark");
+    await renderProjectPdf({
+      pages: [{
+        role: "front_cover",
+        pageNumber: 0,
+        elements: [
+          { id: "bg", type: "background", x: 0, y: 0, w: 600, h: 800, rotation: 0, bgColor: "#FEC5D7" },
+          { id: "icon", type: "image", x: 36, y: 148, w: 528, h: 620, rotation: 0, src: "/designs/eiffel-tower.png", objectFit: "contain" },
+        ],
+      }],
+      bookWidthCm: 21,
+      bookHeightCm: 28,
+      uploadsDir: TMP_DIR,
+      outputPath: output,
+    });
+
+    const bytes = fs.readFileSync(output);
+    const jpegStart = bytes.indexOf(Buffer.from([0xff, 0xd8]));
+    const jpegEnd = bytes.lastIndexOf(Buffer.from([0xff, 0xd9]));
+    expect(jpegStart).toBeGreaterThan(0);
+    expect(jpegEnd).toBeGreaterThan(jpegStart);
+    const sharp = (await import("sharp")).default;
+    const { data, info } = await sharp(bytes.subarray(jpegStart, jpegEnd + 2))
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    // Top-left of the landmark frame sits under the title, in the transparent cutout.
+    const x = Math.round((48 / 600) * info.width);
+    const y = Math.round((168 / 800) * info.height);
+    const i = (y * info.width + x) * info.channels;
+    expect(data[i]).toBeGreaterThan(220);
+    expect(data[i + 1]).toBeGreaterThan(160);
+    expect(data[i + 1]).toBeLessThan(220);
+    expect(data[i + 2]).toBeGreaterThan(180);
+    expect(data[i + 2]).toBeLessThan(230);
+  }, 30_000);
+
   it("puts the back cover last even when its pageNumber collides with an inner page", async () => {
     const ordered = sortPrintPages([
       { role: "back_cover", pageNumber: 33 },

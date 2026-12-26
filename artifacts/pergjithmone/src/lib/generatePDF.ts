@@ -345,9 +345,12 @@ async function renderPage(
         const iw = bitmapWidth(img);
         const ih = bitmapHeight(img);
         if (coverImageLetterbox(el)) {
-          // Letterbox gaps inside the frame stay white.
-          ctx.fillStyle = PAPER_COLOR;
-          ctx.fillRect(el.x, el.y, el.w, el.h);
+          // Photo contain gaps stay white paper. Landmark cutouts (Paris/Barcelona)
+          // are transparent, so a white plate would cover the admin cover color.
+          if (!isLandmarkPng(el.src)) {
+            ctx.fillStyle = PAPER_COLOR;
+            ctx.fillRect(el.x, el.y, el.w, el.h);
+          }
           const s = Math.min(el.w / iw, el.h / ih);
           const dw = iw * s;
           const dh = ih * s;
