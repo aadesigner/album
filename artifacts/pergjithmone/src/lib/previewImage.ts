@@ -2,6 +2,9 @@ import { resolvePublicImageSrc } from './categoryImages';
 
 export type PreviewSize = 240 | 640 | 1200 | 1600;
 
+/** Bump when preview encoding changes so browsers skip year-long cached copies. */
+export const PREVIEW_CACHE_VERSION = 2;
+
 const UPLOAD_PATH = /^\/api\/uploads\/files\/[\w.\-]+$/;
 
 /**
@@ -11,7 +14,7 @@ const UPLOAD_PATH = /^\/api\/uploads\/files\/[\w.\-]+$/;
 export function previewImageSrc(src: string | null | undefined, size: PreviewSize): string {
   const url = resolvePublicImageSrc(src) || String(src || '');
   if (!UPLOAD_PATH.test(url)) return url;
-  return `${url}?w=${size}`;
+  return `${url}?w=${size}&p=${PREVIEW_CACHE_VERSION}`;
 }
 
 /** Pick a preview size for an element shown at `cssPx` on screen. */

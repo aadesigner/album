@@ -26,12 +26,15 @@ function previewPaths(filename: string, size: PreviewSize): [string, string] {
 const inflight = new Map<string, Promise<string>>();
 /** Uploads that are already small enough, so their metadata is read only once. */
 const useOriginal = new Set<string>();
+/** PNG previews that still need transparency. */
+const keepPngPreview = new Set<string>();
 let active = 0;
 const waiting: Array<() => void> = [];
+const MAX_PREVIEW_JOBS = 2;
 
 async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  // One at a time: the API runs with a small memory limit.
-  if (active >= 1) await new Promise<void>((r) => waiting.push(r));
+  // Two at a time: enough for a catalog page, still safe on a small Railway box.
+  if (active >= MAX_PREVIEW_JOBS) await new Promise<void>((r) => waiting.push(r));
   else active += 1;
   try {
     return await fn();
@@ -47,6 +50,19 @@ function rememberOriginal(key: string) {
   useOriginal.add(key);
 }
 
+function rememberPng(key: string) {
+  if (keepPngPreview.size > 5000) keepPngPreview.clear();
+  keepPngPreview.add(key);
+}
+
+/** True when the file uses real transparency, not just an unused alpha channel. */
+export async function previewNeedsAlpha(filePath: string, hasAlpha: boolean): Promise<boolean> {
+  if (!hasAlpha) return false;
+  const { channels } = await sharp(filePath, { failOn: "none" }).stats();
+  const alpha = channels[3];
+  return !!alpha && alpha.min < 255;
+}
+
 /**
  * Path of a smaller copy of an upload, or the original when resizing would not help.
  * Rejects when the copy could not be built.
@@ -56,18 +72,23 @@ export function getUploadPreview(filePath: string, size: PreviewSize): Promise<s
   const key = `${filename}:${size}`;
   if (useOriginal.has(key)) return Promise.resolve(filePath);
   const [pngPath, jpgPath] = previewPaths(filename, size);
-  if (fs.existsSync(pngPath)) return Promise.resolve(pngPath);
   if (fs.existsSync(jpgPath)) return Promise.resolve(jpgPath);
+  if (fs.existsSync(pngPath) && keepPngPreview.has(key)) return Promise.resolve(pngPath);
   const pending = inflight.get(key);
   if (pending) return pending;
   const job = withSlot(async () => {
+    if (fs.existsSync(jpgPath)) return jpgPath;
     const meta = await sharp(filePath, { failOn: "none" }).metadata();
     const longest = Math.max(meta.width ?? 0, meta.height ?? 0);
     if (meta.format === "gif" || (meta.pages ?? 1) > 1 || !longest || longest <= size) {
       rememberOriginal(key);
       return filePath;
     }
-    const alpha = !!meta.hasAlpha;
+    const alpha = await previewNeedsAlpha(filePath, !!meta.hasAlpha);
+    if (fs.existsSync(pngPath) && alpha) {
+      rememberPng(key);
+      return pngPath;
+    }
     const target = alpha ? pngPath : jpgPath;
     const pipeline = sharp(filePath, { failOn: "none", sequentialRead: true })
       .rotate()
@@ -76,8 +97,8 @@ export function getUploadPreview(filePath: string, size: PreviewSize): Promise<s
     const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
     try {
       const out = alpha
-        ? await pipeline.png({ compressionLevel: 6 }).toFile(tmp)
-        : await pipeline.jpeg({ quality: 80 }).toFile(tmp);
+        ? await pipeline.png({ compressionLevel: 9 }).toFile(tmp)
+        : await pipeline.jpeg({ quality: 78, mozjpeg: true }).toFile(tmp);
       const { size: originalBytes } = await fs.promises.stat(filePath);
       if (out.size >= originalBytes) {
         await fs.promises.unlink(tmp).catch(() => {});
@@ -85,6 +106,8 @@ export function getUploadPreview(filePath: string, size: PreviewSize): Promise<s
         return filePath;
       }
       await fs.promises.rename(tmp, target);
+      if (!alpha && fs.existsSync(pngPath)) await fs.promises.unlink(pngPath).catch(() => {});
+      if (alpha) rememberPng(key);
     } catch (err) {
       await fs.promises.unlink(tmp).catch(() => {});
       throw err;

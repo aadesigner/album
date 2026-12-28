@@ -227,24 +227,6 @@ export default function Wizard() {
 
   useEffect(() => { void ensureEditorFonts(); }, []);
 
-  // Prefetch assets for the full catalog once (category switch then feels instant).
-  useEffect(() => {
-    let cancelled = false;
-    const run = () => { if (!cancelled) preloadDesignAssets(designCatalog); };
-    let idleId: number | undefined;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      idleId = window.requestIdleCallback(run);
-    } else {
-      timeoutId = setTimeout(run, 200);
-    }
-    return () => {
-      cancelled = true;
-      if (idleId != null && 'cancelIdleCallback' in window) window.cancelIdleCallback(idleId);
-      if (timeoutId != null) clearTimeout(timeoutId);
-    };
-  }, [designCatalog]);
-
   // Home starter / category cards deep-link via ?category=slug&design=id
   useEffect(() => {
     if (preselectDone || loadingCat) return;

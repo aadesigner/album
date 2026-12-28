@@ -3,6 +3,7 @@ import { db } from "@workspace/db-tsconfig";
 import { categoriesTable, subcategoriesTable } from "@workspace/db-tsconfig";
 import { eq, asc } from "drizzle-orm";
 import { setRevalidateCache } from "../lib/httpCache";
+import { publicCoverImage } from "../lib/publicCovers";
 
 const router: IRouter = Router();
 
@@ -14,7 +15,10 @@ router.get("/categories", async (_req, res): Promise<void> => {
     .from(categoriesTable)
     .where(eq(categoriesTable.isActive, true))
     .orderBy(asc(categoriesTable.sortOrder));
-  res.json(categories);
+  res.json(await Promise.all(categories.map(async (category) => ({
+    ...category,
+    coverImage: await publicCoverImage(category.coverImage),
+  }))));
 });
 
 // GET /categories/:categoryId/subcategories
@@ -37,7 +41,10 @@ router.get(
       .where(eq(subcategoriesTable.categoryId, categoryId))
       .orderBy(asc(subcategoriesTable.sortOrder));
 
-    res.json(subcategories);
+    res.json(await Promise.all(subcategories.map(async (subcategory) => ({
+      ...subcategory,
+      previewImage: await publicCoverImage(subcategory.previewImage),
+    }))));
   },
 );
 
