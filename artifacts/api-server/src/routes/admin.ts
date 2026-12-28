@@ -636,6 +636,7 @@ router.get("/admin/users", requireAdmin, async (req, res): Promise<void> => {
   const limit = Math.min(parseInt((req.query.limit as string) || "50", 10), 5000);
   const search = req.query.search as string | undefined;
   const filter = ((req.query.filter as string) || "all").trim().toLowerCase();
+  const source = typeof req.query.source === "string" ? req.query.source.trim() : "";
   const offset = (page - 1) * limit;
 
   const searchClause = search
@@ -680,6 +681,11 @@ router.get("/admin/users", requireAdmin, async (req, res): Promise<void> => {
   const clauses = [notHiddenUser];
   if (searchClause) clauses.push(searchClause);
   if (filterClause) clauses.push(filterClause as typeof notHiddenUser);
+  if (source === "Unknown") {
+    clauses.push(sql`(${usersTable.acquisitionSource} IS NULL OR ${usersTable.acquisitionSource} = 'Unknown')`);
+  } else if (source) {
+    clauses.push(eq(usersTable.acquisitionSource, source));
+  }
   const whereClause = and(...clauses);
 
   const [users, [total]] = await Promise.all([
@@ -694,6 +700,9 @@ router.get("/admin/users", requireAdmin, async (req, res): Promise<void> => {
         booksDisabled: (usersTable as any).booksDisabled,
         lastLoginAt: usersTable.lastLoginAt,
         adminNote: (usersTable as any).adminNote,
+        acquisitionSource: usersTable.acquisitionSource,
+        acquisitionCampaign: usersTable.acquisitionCampaign,
+        acquisitionDetail: usersTable.acquisitionDetail,
         createdAt: usersTable.createdAt,
         updatedAt: usersTable.updatedAt,
       })
@@ -776,7 +785,11 @@ router.post("/admin/users", requireAdmin, async (req, res): Promise<void> => {
   const finalEmail = email || `${phone.replace(/\D/g, "")}@ph.local`;
   const [user] = await db
     .insert(usersTable)
-    .values({ email: finalEmail, phone: (phone || null) as any, name: name || null, passwordHash, role, emailVerified: true })
+    .values({
+      email: finalEmail, phone: (phone || null) as any, name: name || null, passwordHash, role, emailVerified: true,
+      acquisitionSource: "Admin",
+      acquisitionDetail: "Created in admin",
+    })
     .returning({
       id: usersTable.id, name: usersTable.name, email: usersTable.email,
       role: usersTable.role, isBanned: usersTable.isBanned, createdAt: usersTable.createdAt,
@@ -973,6 +986,14 @@ router.get(
         adminNote: (usersTable as any).adminNote,
         lastLoginAt: usersTable.lastLoginAt,
         createdAt: usersTable.createdAt,
+        acquisitionSource: usersTable.acquisitionSource,
+        acquisitionMedium: usersTable.acquisitionMedium,
+        acquisitionCampaign: usersTable.acquisitionCampaign,
+        acquisitionReferrer: usersTable.acquisitionReferrer,
+        acquisitionLanding: usersTable.acquisitionLanding,
+        acquisitionDetail: usersTable.acquisitionDetail,
+        acquisitionFirstSource: usersTable.acquisitionFirstSource,
+        acquisitionCapturedAt: usersTable.acquisitionCapturedAt,
       })
       .from(usersTable)
       .where(eq(usersTable.id, userId))

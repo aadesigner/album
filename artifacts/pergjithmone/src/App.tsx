@@ -14,6 +14,8 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { MicrosoftClarity } from '@/components/MicrosoftClarity';
 import { installPublicContentCache } from '@/lib/publicContentCache';
+import { captureAcquisition } from '@/lib/acquisition';
+import { WhatsAppHelp } from '@/components/WhatsAppHelp';
 
 /** Retry failed dynamic imports — flaky networks otherwise surface as a full-page error. */
 function lazyRetry<T extends ComponentType<any>>(
@@ -72,6 +74,7 @@ const AdminDesignStudio = lazyRetry(() => import('@/pages/admin/DesignStudio'));
 const AdminEditorElements = lazyRetry(() => import('@/pages/admin/EditorElements'));
 const AdminSitePages = lazyRetry(() => import('@/pages/admin/SitePages'));
 const AdminWebTheme = lazyRetry(() => import('@/pages/admin/WebTheme'));
+const AdminAcquisition = lazyRetry(() => import('@/pages/admin/Acquisition'));
 
 // ── Page loader ───────────────────────────────────────────────────────────
 // Shown by Suspense while a heavy page chunk (editor, AI album, admin, etc.)
@@ -166,6 +169,7 @@ function shouldTrackPath(path: string) {
 function AnalyticsTracker() {
   const [loc] = useLocation();
   useEffect(() => {
+    captureAcquisition();
     if (!shouldTrackPath(loc)) return;
     const key = `page_view:${loc}`;
     const now = Date.now();
@@ -219,6 +223,7 @@ function SiteGuard({ children }: { children: React.ReactNode }) {
         </div>
       )}
       {children}
+      <WhatsAppHelp />
     </>
   );
 }
@@ -269,6 +274,9 @@ function Router() {
           </Route>
           <Route path="/heyadmin/perdorues">
             <ProtectedRoute requireAdmin><AdminUsers /></ProtectedRoute>
+          </Route>
+          <Route path="/heyadmin/acquisition">
+            <ProtectedRoute requireAdmin><AdminAcquisition /></ProtectedRoute>
           </Route>
           <Route path="/heyadmin/kategori">
             <ProtectedRoute requireAdmin><AdminCategories /></ProtectedRoute>

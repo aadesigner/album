@@ -16,6 +16,7 @@ import {
 } from "../lib/auth";
 import { recaptchaConfig, verifyRecaptchaToken } from "../lib/recaptcha";
 import { getSecuritySettings } from "../lib/securitySettings";
+import { resolveAcquisition } from "../lib/acquisition";
 
 const router: IRouter = Router();
 
@@ -26,7 +27,8 @@ const refreshInFlight = new Set<string>();
 
 // POST /auth/register  (phone-based, no email required)
 router.post("/auth/register", async (req, res): Promise<void> => {
-  const { phone, password, name, recaptchaToken } = req.body;
+  const { phone, password, name, recaptchaToken, acquisition } = req.body;
+  const attributed = resolveAcquisition(acquisition);
   if (!phone || !password) {
     res.status(400).json({ error: "Phone number and password are required" });
     return;
@@ -74,6 +76,14 @@ router.post("/auth/register", async (req, res): Promise<void> => {
         name: name || null,
         emailVerified: true, // no email verification needed for phone accounts
         lastLoginAt: new Date(),
+        acquisitionSource: attributed.source,
+        acquisitionMedium: attributed.medium,
+        acquisitionCampaign: attributed.campaign,
+        acquisitionReferrer: attributed.referrer,
+        acquisitionLanding: attributed.landing,
+        acquisitionDetail: attributed.detail,
+        acquisitionFirstSource: attributed.firstSource,
+        acquisitionCapturedAt: attributed.capturedAt,
       })
       .returning();
   } catch (err: any) {

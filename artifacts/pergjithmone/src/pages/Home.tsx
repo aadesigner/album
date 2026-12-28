@@ -158,7 +158,22 @@ function usePrefersReducedMotion() {
   return reduced;
 }
 
-/** CSS 3D photobook — angled to show spine, page block, gloss, idle float. */
+const PAGE_FORE =
+  'linear-gradient(90deg, #f7f1e6 0%, #fbf6ee 50%, #f7f1e6 100%), repeating-linear-gradient(90deg, rgba(86,64,38,0.16) 0 1px, transparent 1px 2px)';
+const PAGE_HEAD =
+  'linear-gradient(180deg, #f7f1e6 0%, #fbf6ee 50%, #f7f1e6 100%), repeating-linear-gradient(180deg, rgba(86,64,38,0.16) 0 1px, transparent 1px 2px)';
+const LINEN =
+  'repeating-linear-gradient(0deg, rgba(255,255,255,0.035) 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, rgba(40,28,16,0.04) 0 1px, transparent 1px 3px)';
+
+function clothSpine(color: string): string {
+  return [
+    'linear-gradient(90deg, rgba(0,0,0,0.50) 0%, rgba(0,0,0,0.16) 14%, rgba(255,255,255,0.22) 42%, rgba(255,255,255,0.06) 58%, rgba(0,0,0,0.18) 82%, rgba(0,0,0,0.46) 100%)',
+    LINEN,
+    color,
+  ].join(', ');
+}
+
+/** CSS 3D hardcover album — cloth spine, board overhang, page block, studio light. */
 function LivingAlbumBook({
   style,
   size = 'hero',
@@ -174,16 +189,16 @@ function LivingAlbumBook({
   const mx = useMotionValue(0);
   const my = useMotionValue(0);
 
-  // Turned enough that spine + page block read as a real book, not a flat cover.
-  const baseYaw = size === 'hero' ? -32 : -18;
-  const basePitch = size === 'hero' ? 8 : 4;
+  // Product-photo angle: cloth spine on the left, cream page block on top.
+  const baseYaw = size === 'hero' ? -26 : -22;
+  const basePitch = size === 'hero' ? 16 : 13;
   const rotY = useSpring(
-    useTransform(mx, [-1, 1], [baseYaw - 5, baseYaw + 8]),
-    { stiffness: 130, damping: 22, mass: 0.4 },
+    useTransform(mx, [-1, 1], [baseYaw - 5, baseYaw + 6]),
+    { stiffness: 120, damping: 22, mass: 0.45 },
   );
   const rotX = useSpring(
     useTransform(my, [-1, 1], [basePitch + 3, basePitch - 3]),
-    { stiffness: 130, damping: 22, mass: 0.4 },
+    { stiffness: 120, damping: 22, mass: 0.45 },
   );
 
   const liveDesign = useLiveDesign(style.designId);
@@ -197,10 +212,10 @@ function LivingAlbumBook({
   }, [coverEls]);
 
   const [coverSize, setCoverSize] = useState(() => {
-    const maxW = size === 'hero' ? 340 : 220;
-    const frac = size === 'hero' ? 0.52 : 0.42;
+    const maxW = size === 'hero' ? 392 : 268;
+    const frac = size === 'hero' ? 0.56 : 0.48;
     const vw = typeof window === 'undefined' ? maxW : window.innerWidth * frac;
-    const w = Math.max(160, Math.round(Math.min(maxW, vw)));
+    const w = Math.max(168, Math.round(Math.min(maxW, vw)));
     return { w, h: Math.round(w * (DESIGN_H / DESIGN_W)) };
   });
   const coverFaceRef = useRef<HTMLDivElement>(null);
@@ -238,9 +253,9 @@ function LivingAlbumBook({
   useEffect(() => { void ensureEditorFonts(); }, []);
 
 
-  // Slim hardcover album — not a thick novel. Pages sit flush with the cover.
-  const spineD = size === 'hero' ? 10 : 6;
-  const pageBlock = size === 'hero' ? 6 : 4;
+  // Slim hardcover: enough depth to read as a book, not a brick.
+  const depth = size === 'hero' ? 18 : 12;
+  const board = size === 'hero' ? 3 : 2;
 
   const onMove = (e: React.MouseEvent) => {
     if (!interactive || reduced || !wrapRef.current) return;
@@ -271,38 +286,43 @@ function LivingAlbumBook({
       onMouseMove={onMove}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={onLeave}
-      className={`relative mx-auto ${!reduced ? 'book-float' : ''}`}
+      className="relative mx-auto"
       initial={reduced ? { opacity: 1 } : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduced ? { opacity: 1 } : { opacity: 0 }}
       transition={bookFade}
+      style={{ touchAction: 'manipulation' }}
+    >
+    <div
+      className={`${size === 'hero' ? 'book-stage-hero' : 'book-stage-starter'}${!reduced ? ' book-float' : ''}`}
       style={{
-        // Gutter only — keeps spine/pages outside the hero overflow clip.
         // Cover size lives on the inner 3:4 box so padding cannot squash it.
-        paddingTop: size === 'hero' ? 12 : 6,
-        paddingBottom: size === 'hero' ? 22 : 12,
-        paddingLeft: spineD + 10,
-        paddingRight: pageBlock + 10,
-        perspective: size === 'hero' ? 1180 : 900,
-        perspectiveOrigin: '38% 42%',
-        touchAction: 'manipulation',
+        perspective: size === 'hero' ? 1400 : 1080,
+        perspectiveOrigin: '42% 38%',
+        transformStyle: 'preserve-3d',
       }}
     >
       <div
         aria-hidden
-        className="absolute left-1/2 -translate-x-1/2 bottom-[2%] w-[70%] h-[8%] rounded-[100%] blur-2xl opacity-22"
-        style={{ background: size === 'hero'
-          ? 'radial-gradient(ellipse, rgba(42, 34, 24, 0.10), transparent 72%)'
-          : 'radial-gradient(ellipse, rgba(42,34,24,0.18), transparent 72%)' }}
+        className="absolute left-1/2 -translate-x-1/2 bottom-[5%] w-[86%] h-[13%] rounded-[100%] blur-2xl"
+        style={{
+          background: 'radial-gradient(ellipse, rgba(42, 34, 24, 0.42), rgba(42,34,24,0.14) 48%, transparent 76%)',
+        }}
+      />
+      <div
+        aria-hidden
+        className="absolute left-1/2 -translate-x-1/2 bottom-[7%] w-[58%] h-[6%] rounded-[100%] blur-md"
+        style={{ background: 'radial-gradient(ellipse, rgba(28, 22, 16, 0.50), transparent 70%)' }}
       />
 
       <div
         className={size === 'hero'
-          ? 'relative w-[min(44vw,176px)] md:w-[min(26vw,340px)]'
-          : 'relative w-[min(44vw,180px)] md:w-[min(22vw,220px)]'}
+          ? 'relative w-[min(46vw,176px)] md:w-[min(28vw,392px)]'
+          : 'relative w-[min(52vw,210px)] md:w-[min(24vw,268px)]'}
         style={{
           aspectRatio: `${DESIGN_W} / ${canvasH}`,
-          maxWidth: size === 'hero' ? 340 : 220,
+          maxWidth: size === 'hero' ? 392 : 268,
+          transformStyle: 'preserve-3d',
         }}
       >
       <div
@@ -326,43 +346,102 @@ function LivingAlbumBook({
             rotateX: usePointerTilt ? rotX : 0,
           }}
         >
-          {/* Spine — thin album board, same height as the cover */}
+          {/* Cloth spine — cylindrical light, head and tail bands */}
           <div
             aria-hidden
             style={{
               position: 'absolute',
-              left: -spineD, top: 0,
-              width: spineD, height: '100%',
-              transformOrigin: 'right center',
-              transform: 'rotateY(-90deg)',
-              background: `linear-gradient(to right, ${style.spine}55, ${style.spine}, ${style.spine}cc)`,
-              borderRadius: 0,
-              boxShadow: 'none',
-              overflow: 'hidden',
-            }}
-          />
-
-          {/* Page edges — flush with the cover, no inset, no paper shadow */}
-          <div
-            aria-hidden
-            style={{
-              position: 'absolute',
-              right: -pageBlock, top: 0,
-              width: pageBlock, height: '100%',
+              left: 0, top: 0,
+              width: depth, height: '100%',
               transformOrigin: 'left center',
               transform: 'rotateY(90deg)',
-              background: 'linear-gradient(to left, #f3eee6, #fffdf9 40%, #faf7f2)',
-              boxShadow: 'none',
+              background: clothSpine(style.spine),
+              overflow: 'hidden',
+              boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.12)',
+            }}
+          >
+            <div style={{
+              position: 'absolute', left: '18%', right: '18%', top: 9, height: 3,
+              borderRadius: 2,
+              background: 'linear-gradient(90deg, #cbb58a, #f6ead0, #c4ad7e)',
+              boxShadow: '0 1px 1px rgba(0,0,0,0.25)',
+              opacity: 0.92,
+            }} />
+            <div style={{
+              position: 'absolute', left: '18%', right: '18%', bottom: 9, height: 3,
+              borderRadius: 2,
+              background: 'linear-gradient(90deg, #cbb58a, #f6ead0, #c4ad7e)',
+              boxShadow: '0 1px 1px rgba(0,0,0,0.25)',
+              opacity: 0.92,
+            }} />
+            <div style={{
+              position: 'absolute', inset: 0,
+              background: 'linear-gradient(180deg, rgba(255,255,255,0.14), transparent 16%, transparent 84%, rgba(0,0,0,0.22))',
+            }} />
+            <div style={{
+              position: 'absolute', top: 0, bottom: 0, left: '38%', width: '18%',
+              background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.22), transparent)',
+            }} />
+          </div>
+
+          {/* Fore-edge: stacked photo paper, inset from the boards */}
+          <div
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: '100%', top: 0,
+              width: depth, height: '100%',
+              transformOrigin: 'left center',
+              transform: 'rotateY(90deg)',
+              background: coverBg,
               overflow: 'hidden',
             }}
           >
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} style={{
-                position: 'absolute', left: 0, right: 0,
-                top: `${((i + 1) / 5) * 100}%`, height: 1,
-                background: 'rgba(255,255,255,0.7)',
-              }} />
-            ))}
+            <div style={{
+              position: 'absolute',
+              left: 0, right: board, top: board, bottom: board,
+              background: PAGE_FORE,
+            }} />
+          </div>
+
+          {/* Top: board rim + cream page block */}
+          <div
+            aria-hidden
+            style={{
+              position: 'absolute',
+              top: 0, left: 0,
+              width: '100%', height: depth,
+              transformOrigin: 'top center',
+              transform: 'rotateX(-90deg)',
+              background: coverBg,
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{
+              position: 'absolute',
+              left: board, right: board, top: 0, bottom: board,
+              background: PAGE_HEAD,
+            }} />
+          </div>
+
+          {/* Bottom: board rim + cream page block */}
+          <div
+            aria-hidden
+            style={{
+              position: 'absolute',
+              top: '100%', left: 0,
+              width: '100%', height: depth,
+              transformOrigin: 'top center',
+              transform: 'rotateX(-90deg)',
+              background: coverBg,
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{
+              position: 'absolute',
+              left: board, right: board, top: board, bottom: 0,
+              background: PAGE_HEAD,
+            }} />
           </div>
 
           {/* Cover face */}
@@ -371,11 +450,11 @@ function LivingAlbumBook({
             style={{
               position: 'absolute',
               inset: 0,
-              borderRadius: '0 3px 3px 0',
+              borderRadius: '1px 2px 2px 1px',
               overflow: 'hidden',
-              boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.16)',
               background: coverBg,
-              transform: 'translateZ(0.5px)',
+              transform: 'translateZ(0.8px)',
+              backfaceVisibility: 'hidden',
             }}
           >
             <div style={{ position: 'absolute', inset: 0 }}>
@@ -405,41 +484,24 @@ function LivingAlbumBook({
                 />
               )}
             </div>
-
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background:
-                  'linear-gradient(115deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.03) 28%, transparent 50%)',
-              }}
-            />
-            {!reduced && (
-              <div
-                aria-hidden
-                className="hero-sheen pointer-events-none absolute inset-y-0 w-[38%] opacity-0"
-                style={{
-                  background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent)',
-                }}
-              />
-            )}
           </div>
 
-          {/* Back board */}
+          {/* Back board — same cover color as the front, no darker edge */}
           <div
             aria-hidden
             style={{
               position: 'absolute',
               inset: 0,
-              borderRadius: '0 3px 3px 0',
-              background: style.spine,
-              transform: `translateZ(-${pageBlock}px)`,
-              boxShadow: 'none',
+              borderRadius: '2px 1px 1px 2px',
+              background: coverBg,
+              transform: `rotateY(180deg) translateZ(${depth}px)`,
+              backfaceVisibility: 'hidden',
             }}
           />
         </motion.div>
       </div>
       </div>
+    </div>
     </motion.div>
     </AnimatePresence>
   );
@@ -825,7 +887,7 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
                 aria-hidden
                 className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-[62%] w-[70%] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl"
                 style={{
-                  background: `radial-gradient(circle, #ffffff88 0%, ${style.ambient}44 38%, transparent 72%)`,
+                  background: `radial-gradient(circle, #ffffffaa 0%, ${style.ambient}66 36%, transparent 72%)`,
                   transition: 'background 0.7s ease',
                 }}
               />
@@ -927,7 +989,14 @@ function AlbumStarter({ lang }: { lang: 'sq' | 'en' }) {
         <div className="grid grid-cols-1 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] gap-10 md:gap-14 md:items-center">
           {/* Live preview — larger on desktop */}
           <div className="flex flex-col items-center order-2 md:order-1">
-            <LivingAlbumBook style={style} size="starter" interactive={false} />
+            <div className="relative">
+              <div
+                aria-hidden
+                className="pointer-events-none absolute left-1/2 top-[58%] -z-10 h-[58%] w-[78%] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl"
+                style={{ background: `radial-gradient(circle, #ffffffcc 0%, ${style.ambient}55 42%, transparent 74%)` }}
+              />
+              <LivingAlbumBook style={style} size="starter" interactive={false} />
+            </div>
             <AnimatePresence mode="wait" initial={false}>
               <motion.p
                 key={style.key}

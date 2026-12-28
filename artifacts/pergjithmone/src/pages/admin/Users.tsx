@@ -87,7 +87,7 @@ function csvEscape(value: unknown): string {
 function downloadUsersCsv(rows: any[], filter: UserFilter) {
   const headers = [
     'id', 'name', 'phone', 'email', 'role', 'status',
-    'orders', 'albums', 'joined', 'last_login', 'admin_note',
+    'orders', 'albums', 'joined', 'last_login', 'came_from', 'campaign', 'admin_note',
   ];
   const lines = [
     headers.join(','),
@@ -102,6 +102,8 @@ function downloadUsersCsv(rows: any[], filter: UserFilter) {
       u.projectCount ?? 0,
       u.createdAt ? format(new Date(u.createdAt), 'yyyy-MM-dd HH:mm') : '',
       u.lastLoginAt ? format(new Date(u.lastLoginAt), 'yyyy-MM-dd HH:mm') : '',
+      u.acquisitionSource || 'Unknown',
+      u.acquisitionCampaign || '',
       u.adminNote || '',
     ].map(csvEscape).join(',')),
   ];
@@ -521,6 +523,7 @@ function UserManageModal({
                 {user?.phone || displayEmail(user?.email) || `User #${userId}`}
                 {user?.isBanned ? ' · Banned' : ''}
                 {user?.booksDisabled ? ' · Albums off' : ''}
+                {user?.acquisitionSource ? ` · ${user.acquisitionSource}` : ' · Unknown source'}
               </p>
             </div>
           </div>
@@ -549,6 +552,23 @@ function UserManageModal({
                     <p className="text-lg font-semibold" style={{ color: ADMIN.ink }}>{s.value}</p>
                   </div>
                 ))}
+              </div>
+
+              <div className="px-5 py-4 border-b border-rose-50 space-y-1.5">
+                <p className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400">Came from</p>
+                <p className="text-sm font-semibold" style={{ color: ADMIN.ink }}>
+                  {user?.acquisitionSource || 'Unknown'}
+                  {user?.acquisitionCampaign ? ` · ${user.acquisitionCampaign}` : ''}
+                </p>
+                <p className="text-xs text-neutral-400">
+                  {user?.acquisitionDetail || 'No visit source was stored for this account.'}
+                  {user?.acquisitionFirstSource && user.acquisitionFirstSource !== user.acquisitionSource
+                    ? ` · First visit: ${user.acquisitionFirstSource}`
+                    : ''}
+                </p>
+                {user?.acquisitionLanding && (
+                  <p className="text-[11px] text-neutral-400 truncate">Landing: {user.acquisitionLanding}</p>
+                )}
               </div>
 
               <div className="px-5 py-4 border-b border-rose-50 space-y-3">
@@ -875,6 +895,10 @@ export default function AdminUsers() {
     const raw = new URLSearchParams(window.location.search).get('filter');
     return USER_FILTERS.some((f) => f.id === raw) ? (raw as UserFilter) : 'all';
   });
+  const [source, setSource] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('source') || '';
+  });
   const [exporting, setExporting] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null);
@@ -892,7 +916,8 @@ export default function AdminUsers() {
     limit: 50,
     search: debouncedSearch || undefined,
     filter: filter === 'all' ? undefined : filter,
-  });
+    ...(source ? { source } : {}),
+  } as any);
   const updateUser = useUpdateAdminUser();
   const deleteUser = useDeleteAdminUser();
 
@@ -908,6 +933,7 @@ export default function AdminUsers() {
       const params = new URLSearchParams({ page: '1', limit: '5000' });
       if (debouncedSearch) params.set('search', debouncedSearch);
       if (filter !== 'all') params.set('filter', filter);
+      if (source) params.set('source', source);
       const r = await fetch(`${BASE}/api/admin/users?${params}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         credentials: 'include',
@@ -1004,7 +1030,7 @@ export default function AdminUsers() {
           </p>
           <h1 className="text-3xl font-serif font-semibold mb-1" style={{ color: ADMIN.ink }}>Users</h1>
           <p className="text-sm" style={{ color: ADMIN.muted }}>
-            {total} {filter === 'all' ? 'registered — open Manage for PDFs, photos, restrictions' : `matching "${USER_FILTERS.find(f => f.id === filter)?.label}"`}
+            {total} {filter === 'all' && !source ? 'registered — open Manage for PDFs, photos, restrictions' : `matching "${[USER_FILTERS.find(f => f.id === filter)?.label, source].filter(Boolean).join(' · ')}"`}
           </p>
         </div>
 
@@ -1028,6 +1054,19 @@ export default function AdminUsers() {
             );
           })}
         </div>
+
+        {source && (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={() => setSource('')}
+              className="px-3 py-1.5 rounded-full text-[11px] font-semibold border"
+              style={{ borderColor: ADMIN.blush, background: ADMIN.blushSoft, color: ADMIN.blushDeep }}
+            >
+              Came from {source} · clear
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-5">
           <div className="relative flex-1 max-w-sm">
@@ -1068,7 +1107,7 @@ export default function AdminUsers() {
             <table className="w-full text-sm">
               <thead>
                 <tr style={{ borderBottom: `1px solid ${ADMIN.line}` }}>
-                  {['User', 'Joined', 'Last Login', 'Activity', 'Role', 'Status', 'Actions'].map(h => (
+                  {['User', 'Came from', 'Joined', 'Last Login', 'Activity', 'Role', 'Status', 'Actions'].map(h => (
                     <th key={h} className="px-4 sm:px-5 py-3.5 text-left text-[10px] font-semibold uppercase tracking-wider" style={{ color: ADMIN.muted }}>{h}</th>
                   ))}
                 </tr>
@@ -1077,14 +1116,14 @@ export default function AdminUsers() {
                 {isLoading ? (
                   Array.from({ length: 8 }).map((_, i) => (
                     <tr key={i}>
-                      <td colSpan={7} className="px-5 py-4">
+                      <td colSpan={8} className="px-5 py-4">
                         <div className="h-4 rounded animate-pulse" style={{ background: ADMIN.blushSoft }} />
                       </td>
                     </tr>
                   ))
                 ) : !users.length ? (
                   <tr>
-                    <td colSpan={7} className="px-5 py-14 text-center">
+                    <td colSpan={8} className="px-5 py-14 text-center">
                       <p className="text-sm" style={{ color: ADMIN.muted }}>No users found</p>
                     </td>
                   </tr>
@@ -1106,6 +1145,21 @@ export default function AdminUsers() {
                               <p className="text-[10px] text-neutral-400 truncate max-w-[160px]">{contact}</p>
                             </div>
                           </div>
+                        </td>
+
+                        {/* Came from */}
+                        <td className="px-5 py-3.5">
+                          <button
+                            type="button"
+                            onClick={() => setSource(u.acquisitionSource || 'Unknown')}
+                            className="text-left"
+                            title={u.acquisitionDetail || 'Filter by this source'}
+                          >
+                            <p className="text-xs font-semibold" style={{ color: ADMIN.ink }}>{u.acquisitionSource || 'Unknown'}</p>
+                            {u.acquisitionCampaign && (
+                              <p className="text-[10px] text-neutral-400 truncate max-w-[140px]">{u.acquisitionCampaign}</p>
+                            )}
+                          </button>
                         </td>
 
                         {/* Joined */}

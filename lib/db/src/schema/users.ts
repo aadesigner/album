@@ -35,6 +35,15 @@ export const usersTable = pgTable("users", {
   // their name was changed, PDF issues, etc.) — never shown to the user themselves.
   adminNote: text("admin_note"),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  /** Classified signup channel: Instagram Ad, Google, Direct, Unknown, … */
+  acquisitionSource: text("acquisition_source"),
+  acquisitionMedium: text("acquisition_medium"),
+  acquisitionCampaign: text("acquisition_campaign"),
+  acquisitionReferrer: text("acquisition_referrer"),
+  acquisitionLanding: text("acquisition_landing"),
+  acquisitionDetail: text("acquisition_detail"),
+  acquisitionFirstSource: text("acquisition_first_source"),
+  acquisitionCapturedAt: timestamp("acquisition_captured_at", { withTimezone: true }),
   // Per-account brute-force lockout — separate from the IP-based rate limiter.
   // failedLoginAttempts resets to 0 on success or once a lockout is applied.
   failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
@@ -48,6 +57,7 @@ export const usersTable = pgTable("users", {
     .$onUpdate(() => new Date()),
 }, (t) => [
   index("users_created_at_idx").on(t.createdAt),
+  index("users_acquisition_source_idx").on(t.acquisitionSource),
 ]);
 
 export const insertUserSchema = createInsertSchema(usersTable).omit({

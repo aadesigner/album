@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { Link, useLocation } from 'wouter';
 import {
-  LayoutDashboard, Users, ShoppingBag, FolderOpen, Image,
+  LayoutDashboard, Users, ShoppingBag, FolderOpen, Image, Target,
   Grid, Ruler, Settings, LogOut, X, Sparkles, ExternalLink, ShieldAlert, Check, Palette,
   FileText, Sticker, ChevronDown, Paintbrush, Search,
 } from 'lucide-react';
@@ -45,6 +45,7 @@ const navItems = [
   { href: '/heyadmin',           label: 'Dashboard',     Icon: LayoutDashboard, group: 'Overview' },
   { href: '/heyadmin/porosi',    label: 'Orders',        Icon: ShoppingBag,     group: 'Overview' },
   { href: '/heyadmin/perdorues', label: 'Users',         Icon: Users,           group: 'Overview' },
+  { href: '/heyadmin/acquisition', label: 'Acquisition', Icon: Target,          group: 'Overview' },
   { href: '/heyadmin/dizajne',   label: 'Design Studio', Icon: Sparkles,        group: 'Catalog' },
   { href: '/heyadmin/elemente',  label: 'Text / Elements', Icon: Sticker,       group: 'Catalog' },
   { href: '/heyadmin/kategori',  label: 'Categories',    Icon: FolderOpen,      group: 'Catalog' },

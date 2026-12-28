@@ -15,6 +15,7 @@ import { useLocation } from 'wouter';
 import { useToast } from '@/hooks/use-toast';
 import { accessTokenNeedsRefresh } from '@/lib/accessToken';
 import { setAuthFetchHooks } from '@/lib/authFetch';
+import { acquisitionPayload } from '@/lib/acquisition';
 
 const USER_CACHE_KEY = 'pergjithmone_user';
 const KEEP_ALIVE_MS = 60_000;
@@ -262,7 +263,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const handleRegister = useCallback(async (data: RegisterInput) => {
     try {
-      const response = await registerMutation.mutateAsync({ data });
+      const response = await registerMutation.mutateAsync({
+        data: { ...data, acquisition: acquisitionPayload() } as RegisterInput,
+      });
       if (response?.accessToken && response?.user) {
         applyAuthSession(response.accessToken, response.user as User);
         setSessionRestored(true);

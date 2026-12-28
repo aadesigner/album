@@ -85,8 +85,8 @@ export default function Privacy() {
               <li>
                 <strong>{sq ? 'Të dhëna teknike:' : 'Technical data:'}</strong>{' '}
                 {sq
-                  ? 'adresa IP, lloji i shfletuesit, faqet e vizituara, ora dhe data e aksesit.'
-                  : 'IP address, browser type, pages visited, time and date of access.'}
+                  ? 'adresa IP, lloji i shfletuesit, faqet e vizituara, ora dhe data e aksesit, si dhe burimi i vizitës (p.sh. Instagram, Google, reklama) që të dimë nga vijnë regjistrimet.'
+                  : 'IP address, browser type, pages visited, time and date of access, and visit source (for example Instagram, Google, ads) so we know where signups come from.'}
               </li>
               <li>
                 <strong>{sq ? 'Cookies:' : 'Cookies:'}</strong>{' '}
