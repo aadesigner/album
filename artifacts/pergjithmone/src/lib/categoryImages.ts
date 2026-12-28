@@ -1,8 +1,8 @@
 /** Same-origin photos so admin + phones never depend on Unsplash hotlinking. */
 export const CAT_IMG_BY_SLUG: Record<string, string> = {
-  dasme: '/designs/wedding-spin-cover.jpg',
-  love: '/designs/wedding-spin-cover.jpg',
-  dashuri: '/designs/wedding-spin-cover.jpg',
+  dasme: '/designs/wedding-spin-category.jpg',
+  love: '/designs/wedding-spin-category.jpg',
+  dashuri: '/designs/wedding-spin-category.jpg',
   udhetime: '/designs/paris-cover-thumb.jpg',
   familje: '/designs/baby-ador-cover.jpg',
   ditelindje: '/designs/baby-ador-thumb.jpg',

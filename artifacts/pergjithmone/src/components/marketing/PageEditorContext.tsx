@@ -23,6 +23,8 @@ export type PageEditorCtx = {
   select: (path: string, kind?: FieldKind) => void;
   patch: (path: string, value: unknown) => void;
   replace: (content: Record<string, unknown>) => void;
+  /** Apply the server copy unless newer edits arrived while saving. */
+  commitSaved: (sent: Record<string, unknown>, saved: Record<string, unknown>) => void;
   markSaved: () => void;
   undo: () => void;
   redo: () => void;
@@ -91,6 +93,11 @@ export function PageEditorProvider({
     setHistory(reset);
   }, [slug]);
 
+  const commitSaved = useCallback((sent: Record<string, unknown>, saved: Record<string, unknown>) => {
+    if (contentRef.current !== sent) return;
+    replace(saved);
+  }, [replace]);
+
   const markSaved = useCallback(() => setDirty(false), []);
 
   const undo = useCallback(() => {
@@ -126,10 +133,11 @@ export function PageEditorProvider({
     select,
     patch,
     replace,
+    commitSaved,
     markSaved,
     undo,
     redo,
-  }), [slug, content, selected, selectedKind, dirty, history, select, patch, replace, markSaved, undo, redo]);
+  }), [slug, content, selected, selectedKind, dirty, history, select, patch, replace, commitSaved, markSaved, undo, redo]);
 
   return <PageEditorContext.Provider value={value}>{children}</PageEditorContext.Provider>;
 }

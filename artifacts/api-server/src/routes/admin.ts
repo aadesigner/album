@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db-tsconfig";
+import { saveAdminSettings } from "../lib/settingsStore";
 import {
   usersTable,
   ordersTable,
@@ -1076,10 +1077,21 @@ router.get(
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", `attachment; filename="${zipName}"`);
     res.setHeader("Cache-Control", "private, no-store");
-    await streamStoreZip(
-      res,
-      files.map((f) => ({ name: zipEntryName(f.filename), path: f.path })),
-    );
+    (req as { headers: Record<string, unknown> }).headers["x-no-compression"] = "1";
+    try {
+      await streamStoreZip(
+        files.map((f) => ({ name: zipEntryName(f.filename), path: f.path })),
+        res,
+      );
+      res.end();
+    } catch (err) {
+      logger.error({ err, userId }, "Admin user photos zip failed");
+      if (!res.headersSent) {
+        res.status(500).json({ error: "Failed to build photos zip" });
+      } else {
+        res.destroy(err instanceof Error ? err : undefined);
+      }
+    }
   },
 );
 
@@ -1795,6 +1807,25 @@ router.get(
 );
 
 // PATCH /admin/settings
+/** Catalog settings must keep their shape, so a bad request cannot wipe them. */
+const SETTING_JSON_SHAPES: Record<string, "array" | "object"> = {
+  hiddenDesignIds: "array",
+  customDesigns: "array",
+  editorElements: "array",
+  adminNotes: "array",
+  designOverrides: "object",
+  designDisplay: "object",
+};
+
+function matchesSettingShape(raw: unknown, shape: "array" | "object"): boolean {
+  let v = raw;
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return false; }
+  }
+  if (shape === "array") return Array.isArray(v);
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
 router.patch(
   "/admin/settings",
   requireAdmin,
@@ -1829,10 +1860,16 @@ router.patch(
       ...SECURITY_SETTINGS_KEY_MAP,
     };
 
+    const writes: Array<{ key: string; value: string }> = [];
     for (const [jsKey, dbKey] of Object.entries(keyMap)) {
       if (isPageContentSettingKey(dbKey) || isPageContentSettingKey(jsKey)) continue;
       if (req.body[jsKey] !== undefined) {
         const raw = req.body[jsKey];
+        const shape = SETTING_JSON_SHAPES[jsKey];
+        if (shape && !matchesSettingShape(raw, shape)) {
+          res.status(400).json({ error: `${jsKey} must be a JSON ${shape}` });
+          return;
+        }
         const offerValue = normalizeOfferBarWrite(jsKey, raw);
         const clarityValue = normalizeClarityWrite(jsKey, raw);
         let value: string;
@@ -1949,12 +1986,10 @@ router.patch(
           value = JSON.stringify(normalized);
         }
 
-        await db
-          .insert(appSettingsTable)
-          .values({ key: dbKey, value })
-          .onConflictDoUpdate({ target: appSettingsTable.key, set: { value } });
+        writes.push({ key: dbKey, value });
       }
     }
+    await saveAdminSettings(writes);
     invalidateSecuritySettingsCache();
     invalidatePublicSettingsCache();
 

@@ -5,7 +5,45 @@ import {
   VOLUME_ROOT,
   hasPersistentStorage,
   isEphemeralDataPath,
+  isOnMountedVolume,
+  parseMountInfo,
 } from "./dataDir";
+
+const MOUNTS = [
+  "1 0 0:50 / / rw - overlay overlay rw",
+  "2 1 8:1 / /data rw - ext4 /dev/sda1 rw",
+  "3 1 0:51 / /scratch rw - tmpfs tmpfs rw",
+].join("\n");
+
+describe("mounted volume check", () => {
+  const mounts = parseMountInfo(MOUNTS);
+
+  it("accepts a real mounted volume and its subfolders", () => {
+    expect(isOnMountedVolume("/data", mounts)).toBe(true);
+    expect(isOnMountedVolume("/data/uploads", mounts)).toBe(true);
+  });
+
+  it("rejects folders on the container disk or in memory", () => {
+    expect(isOnMountedVolume("/storage", mounts)).toBe(false);
+    expect(isOnMountedVolume("/database", mounts)).toBe(false);
+    expect(isOnMountedVolume("/scratch", mounts)).toBe(false);
+  });
+
+  it("requires the Railway volume path when Railway reports one", () => {
+    const root = path.resolve("/mnt/photos");
+    expect(hasPersistentStorage(root, root, "/app", { containerized: true, railwayMount: root })).toBe(true);
+    expect(hasPersistentStorage(root, root, "/app", {
+      containerized: true,
+      railwayMount: path.resolve("/data"),
+    })).toBe(false);
+  });
+
+  it("rejects a custom DATA_DIR that is not mounted in a container", () => {
+    const root = path.resolve("/storage");
+    const mountInfo = `1 0 0:50 / / rw - overlay overlay rw`;
+    expect(hasPersistentStorage(root, root, "/app", { containerized: true, mountInfo })).toBe(false);
+  });
+});
 
 describe("isEphemeralDataPath", () => {
   it("flags the app tree and /tmp", () => {

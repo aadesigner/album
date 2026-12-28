@@ -6,7 +6,7 @@ import {
 } from '@/lib/designs';
 import { isStrokeOnlyShape, shapePathForElement } from '@/lib/shapes';
 import { useEditorFontsReady, ensureEditorFonts, normalizeEditorFont, isEditorSingleCutFont } from '@/lib/editorFonts';
-import { resolvePublicImageSrc } from '@/lib/categoryImages';
+import { previewImageSrc, previewSizeFor, type PreviewSize } from '@/lib/previewImage';
 import {
   designApiFallback, loadCachedImageWithRetry, bitmapWidth, bitmapHeight, type CachedBitmap,
 } from '@/lib/imageCache';
@@ -21,18 +21,31 @@ const THUMB_IMG_EDGE: React.CSSProperties = {
   transform: 'translateZ(0)',
 };
 
+/** Assumed on-screen width of a responsive thumb, so its previews stay stable. */
+export const RESPONSIVE_THUMB_WIDTH = 260;
+
+export function thumbPreviewSize(
+  el: { type: string; w: number; h: number; cropZoom?: number },
+  scale: number,
+  canvasH = DESIGN_H,
+): PreviewSize {
+  const longest = el.type === 'background' ? Math.max(DESIGN_W, canvasH) : Math.max(el.w, el.h);
+  return previewSizeFor(longest * scale * Math.max(1, el.cropZoom ?? 1));
+}
+
 /** Resolves `local-photo:` blobs + public URLs for strip / 3D thumbs. */
 function ThumbImg({
-  src, priority = false, style, className,
+  src, priority = false, style, className, size = 640,
 }: {
   src: string;
+  size?: PreviewSize;
   priority?: boolean;
   style?: React.CSSProperties;
   className?: string;
 }) {
   const landmark = isLandmarkPng(src);
   const [display, setDisplay] = useState(() =>
-    landmark || isLocalPhotoSrc(src) ? '' : (resolvePublicImageSrc(src) || src),
+    landmark || isLocalPhotoSrc(src) ? '' : previewImageSrc(src, size),
   );
 
   // Landmarks: same knock-out path as Konva, served as PNG blob so objectFit still works
@@ -76,9 +89,9 @@ function ThumbImg({
       }).catch(() => { /* leave blank */ });
       return () => { cancelled = true; };
     }
-    setDisplay(resolvePublicImageSrc(src) || src);
+    setDisplay(previewImageSrc(src, size));
     return () => { cancelled = true; };
-  }, [src, landmark]);
+  }, [src, landmark, size]);
 
   if (!display) {
     // Transparent placeholder — a grey fill looked like the PNG had a baked background
@@ -133,8 +146,10 @@ function thumbFontStyle(ff?: string, fs?: string): { fontStyle: string; fontWeig
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PageThumb = React.memo(function PageThumb({
-  elements, width, height, canvasH = DESIGN_H, fit = 'width', background, priority = false,
+  elements, width, height, canvasH = DESIGN_H, fit = 'width', background, priority = false, displayWidth,
 }: {
+  /** On-screen width when the thumb is scaled by its parent. */
+  displayWidth?: number;
   elements: EditorElement[] | Omit<EditorElement, 'id'>[];
   width: number;
   height: number;
@@ -167,6 +182,9 @@ export const PageThumb = React.memo(function PageThumb({
   const scaledH = canvasH * scale;
   const ox = (width - scaledW) / 2;
   const oy = (height - scaledH) / 2;
+  const shownScale = displayWidth ? displayWidth / DESIGN_W : scale;
+  const previewFor = (el: { type: string; w: number; h: number; cropZoom?: number }) =>
+    thumbPreviewSize(el, shownScale, canvasH);
 
   return (
     <div
@@ -190,6 +208,7 @@ export const PageThumb = React.memo(function PageThumb({
                 <ThumbImg
                   key={key}
                   src={el.src}
+                  size={previewFor(el)}
                   priority={priority}
                   style={{
                     position: 'absolute', inset: 0, width: '100%', height: '100%',
@@ -230,6 +249,7 @@ export const PageThumb = React.memo(function PageThumb({
               >
                 <ThumbImg
                   src={el.src}
+                  size={previewFor(el)}
                   priority={priority}
                   style={{
                     width: '100%', height: '100%',
@@ -390,7 +410,7 @@ export function ResponsivePageThumb({
           transformOrigin: 'top left',
         }}
       >
-        <PageThumb elements={elements} width={DESIGN_W} height={canvasH} canvasH={canvasH} />
+        <PageThumb elements={elements} width={DESIGN_W} height={canvasH} canvasH={canvasH} displayWidth={RESPONSIVE_THUMB_WIDTH} />
       </div>
     </div>
   );
@@ -421,7 +441,7 @@ export function DesignCatalogThumb({
   if (face.kind === 'photo') {
     return (
       <img
-        src={face.src}
+        src={previewImageSrc(face.src, previewSizeFor(Math.max(width, height)))}
         alt=""
         width={width}
         height={height}
@@ -506,7 +526,7 @@ export function ResponsiveDesignCatalogThumb({
   if (face.kind === 'photo') {
     return (
       <img
-        src={face.src}
+        src={previewImageSrc(face.src, 640)}
         alt=""
         className={className}
         loading="lazy"

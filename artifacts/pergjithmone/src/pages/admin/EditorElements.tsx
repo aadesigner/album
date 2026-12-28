@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
+import { SettingsUnavailable, SETTINGS_NOT_LOADED } from '@/components/admin/SettingsUnavailable';
 import {
   useGetAdminSettings, useUpdateAdminSettings,
   getGetAdminSettingsQueryKey, getGetAppSettingsQueryKey,
@@ -12,13 +13,13 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { uploadErrorMessage, uploadImageToApi } from '@/lib/uploadImage';
 import { ACCEPT_SAFE_IMAGES } from '@/lib/acceptedImages';
-import { resolvePublicImageSrc } from '@/lib/categoryImages';
+import { previewImageSrc } from '@/lib/previewImage';
 import { parseEditorElements, EDITOR_ELEMENTS_MAX, type EditorElementAsset } from '@/lib/editorElements';
 
 const CHECKER = 'repeating-conic-gradient(#E8E4DC 0% 25%, #FAF7F2 0% 50%) 50% / 14px 14px';
 
 export default function AdminEditorElements() {
-  const { data: settings } = useGetAdminSettings();
+  const { data: settings, isLoading, refetch } = useGetAdminSettings();
   const updateSettings = useUpdateAdminSettings();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -30,6 +31,9 @@ export default function AdminEditorElements() {
   const [saving, setSaving] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
   useEffect(() => {
     setItems(parseEditorElements((settings as any)?.editorElements));
   }, [settings]);
@@ -40,7 +44,11 @@ export default function AdminEditorElements() {
     return items.filter(it => (it.name || '').toLowerCase().includes(q) || it.src.toLowerCase().includes(q));
   }, [items, query]);
 
-  const persist = async (next: EditorElementAsset[]) => {
+  const persist = async (next: EditorElementAsset[]): Promise<boolean> => {
+    if (!settings) {
+      toast({ title: 'Could not save elements', description: SETTINGS_NOT_LOADED, variant: 'destructive' });
+      return false;
+    }
     setSaving(true);
     try {
       await updateSettings.mutateAsync({ data: { editorElements: next } as any });
@@ -49,12 +57,15 @@ export default function AdminEditorElements() {
         queryClient.invalidateQueries({ queryKey: getGetAppSettingsQueryKey() }),
       ]);
       setItems(next);
+      return true;
     } catch (e: any) {
       toast({
         title: 'Could not save elements',
         description: e?.data?.error || e?.message,
         variant: 'destructive',
       });
+      void refetch();
+      return false;
     } finally {
       setSaving(false);
     }
@@ -62,7 +73,7 @@ export default function AdminEditorElements() {
 
   const onFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
-    if (!list.length) return;
+    if (!list.length || !settings || uploading || saving) return;
     if (items.length + list.length > EDITOR_ELEMENTS_MAX) {
       toast({
         title: 'Too many elements',
@@ -72,24 +83,38 @@ export default function AdminEditorElements() {
       return;
     }
     setUploading(true);
+    const added: EditorElementAsset[] = [];
+    let failure: unknown = null;
     try {
-      const added: EditorElementAsset[] = [];
       for (const file of list) {
-        const src = await uploadImageToApi(file, getToken());
-        added.push({
-          id: `el-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          src,
-          name: file.name.replace(/\.[^.]+$/, '').slice(0, 80),
+        try {
+          const src = await uploadImageToApi(file, getToken(), { adminAsset: true });
+          added.push({
+            id: `el-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            src,
+            name: file.name.replace(/\.[^.]+$/, '').slice(0, 80),
+          });
+        } catch (e) {
+          failure = e;
+        }
+      }
+      // Keep every file that made it, even if another one in the batch failed.
+      if (added.length) {
+        const next = [...added, ...itemsRef.current];
+        let ok = await persist(next);
+        if (!ok) {
+          await new Promise((r) => setTimeout(r, 800));
+          ok = await persist(next);
+        }
+        if (ok) toast({ title: added.length === 1 ? 'Element uploaded' : `${added.length} elements uploaded` });
+      }
+      if (failure) {
+        toast({
+          title: `${list.length - added.length} upload(s) failed`,
+          description: uploadErrorMessage(failure, 'en'),
+          variant: 'destructive',
         });
       }
-      await persist([...added, ...items]);
-      toast({ title: added.length === 1 ? 'Element uploaded' : `${added.length} elements uploaded` });
-    } catch (e) {
-      toast({
-        title: 'Upload failed',
-        description: uploadErrorMessage(e, 'en'),
-        variant: 'destructive',
-      });
     } finally {
       setUploading(false);
     }
@@ -109,7 +134,7 @@ export default function AdminEditorElements() {
 
   const remove = (id: string) => {
     const item = items.find(it => it.id === id);
-    if (!item) return;
+    if (!item || uploading || saving) return;
     if (!window.confirm(`Remove “${item.name || 'this element'}”? Clients will no longer see it in the editor.`)) return;
     void persist(items.filter(x => x.id !== id));
   };
@@ -120,6 +145,20 @@ export default function AdminEditorElements() {
     setDragOver(false);
     if (e.dataTransfer.files?.length) void onFiles(e.dataTransfer.files);
   };
+
+  if (!settings) {
+    return (
+      <AdminLayout>
+        {isLoading ? (
+          <div className="flex items-center justify-center py-24" style={{ color: ADMIN.muted }}>
+            <Loader2 className="animate-spin" size={22} />
+          </div>
+        ) : (
+          <SettingsUnavailable onRetry={() => void refetch()} />
+        )}
+      </AdminLayout>
+    );
+  }
 
   return (
     <AdminLayout>
@@ -223,8 +262,10 @@ export default function AdminEditorElements() {
               >
                 <div className="relative aspect-square" style={{ background: CHECKER }}>
                   <img
-                    src={resolvePublicImageSrc(it.src) || it.src}
+                    src={previewImageSrc(it.src, 640)}
                     alt={it.name || ''}
+                    loading="lazy"
+                    decoding="async"
                     className="absolute inset-0 w-full h-full object-contain p-4"
                     draggable={false}
                   />

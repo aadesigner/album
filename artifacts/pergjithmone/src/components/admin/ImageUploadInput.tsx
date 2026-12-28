@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Upload, X, Loader2 } from 'lucide-react';
 import { uploadErrorMessage, uploadImageToApi } from '@/lib/uploadImage';
 import { resolvePublicImageSrc } from '@/lib/categoryImages';
+import { previewImageSrc } from '@/lib/previewImage';
 import { ACCEPT_SAFE_IMAGES } from '@/lib/acceptedImages';
 
 /** Checker so transparent PNG/WebP icons aren't mistaken for a grey plate. */
@@ -41,7 +42,7 @@ export function ImageUploadInput({
     setError('');
     setBroken(false);
     try {
-      const url = await uploadImageToApi(file, getToken());
+      const url = await uploadImageToApi(file, getToken(), { adminAsset: true });
       onChange(url);
     } catch (e: any) {
       setError(uploadErrorMessage(e, 'en'));
@@ -82,7 +83,7 @@ export function ImageUploadInput({
           style={{ background: ALPHA_CHECKER }}
         >
           <img
-            src={displaySrc}
+            src={previewImageSrc(displaySrc, 640)}
             alt="Cover preview"
             className="w-full h-full object-contain"
             referrerPolicy="no-referrer"

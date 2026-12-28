@@ -19,6 +19,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
 import { getCategoryImage } from '@/lib/categoryImages';
 import { CategoryCoverImg } from '@/components/CategoryCoverImg';
+import { SETTINGS_NOT_LOADED } from '@/components/admin/SettingsUnavailable';
 import { resolveDesignCategory, DESIGN_CATEGORY_LABELS } from '@/lib/designMeta';
 import {
   buildDesignCatalog, parseCustomDesigns, parseDesignDisplay,
@@ -331,7 +332,13 @@ function DeleteConfirm({ title, description, onConfirm, onCancel, loading }: {
 // ── Album designs order / rename (within a book category) ───────────────────
 function CategoryDesignsPanel({ category }: { category: Category }) {
   const { data: settings } = useGetAdminSettings();
-  const updateSettings = useUpdateAdminSettings();
+  const settingsMutation = useUpdateAdminSettings();
+  const updateSettings = {
+    mutateAsync: (vars: Parameters<typeof settingsMutation.mutateAsync>[0]) => {
+      if (!settings) return Promise.reject(new Error(SETTINGS_NOT_LOADED));
+      return settingsMutation.mutateAsync(vars);
+    },
+  };
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -339,9 +346,8 @@ function CategoryDesignsPanel({ category }: { category: Category }) {
   const [editForm, setEditForm] = useState({ nameEn: '', nameSq: '', thumbLabel: '' });
 
   const designKey = resolveDesignCategory(category);
-  const hiddenIds: string[] = Array.isArray(settings?.hiddenDesignIds)
-    ? (settings!.hiddenDesignIds as string[])
-    : [];
+  const rawHiddenIds = (settings as any)?.hiddenDesignIds;
+  const hiddenIds: string[] = Array.isArray(rawHiddenIds) ? rawHiddenIds : [];
   const designDisplay = useMemo(
     () => parseDesignDisplay((settings as any)?.designDisplay),
     [settings],

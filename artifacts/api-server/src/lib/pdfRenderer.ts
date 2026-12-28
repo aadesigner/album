@@ -770,7 +770,7 @@ async function renderPageToCanvas(
         if (coverImageLetterbox(el)) {
           // Photo contain gaps stay white paper. Landmark cutouts (Paris/Barcelona)
           // are transparent, so a white plate would cover the admin cover color.
-          if (!isLandmarkPng(el.src)) {
+          if (!el.sticker && !isLandmarkPng(el.src)) {
             ctx.fillStyle = PAPER_COLOR;
             ctx.fillRect(el.x, el.y, el.w, el.h);
           }

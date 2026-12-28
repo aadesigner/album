@@ -14,7 +14,28 @@ import geoRouter from "./geo";
 import analyticsRouter from "./analytics";
 import designsRouter from "./designs";
 
+import { verifyAccessToken } from "../lib/auth";
+import { extractUploadFilenamesFromText, hasDeviceOnlyImage } from "../lib/uploadCleanup";
+import { scheduleAdminUploadProtection } from "../lib/sharedUploads";
+
 const router: IRouter = Router();
+
+const ADMIN_CONTENT_WRITE = /^\/admin\/(?:settings|categories|subcategories|templates|layouts|pages)(?:\/|$)/;
+router.use((req, res, next) => {
+  if ((req.method === "POST" || req.method === "PATCH" || req.method === "PUT") && ADMIN_CONTENT_WRITE.test(req.path)) {
+    const header = req.headers.authorization;
+    const token = header?.startsWith("Bearer ") ? verifyAccessToken(header.slice(7)) : null;
+    if (token?.role === "admin" && hasDeviceOnlyImage(req.body)) {
+      res.status(400).json({ error: "An image was not uploaded to the server. Upload it again before saving." });
+      return;
+    }
+    res.on("finish", () => {
+      if (res.statusCode >= 400 || !req.body) return;
+      if (extractUploadFilenamesFromText(JSON.stringify(req.body)).length) scheduleAdminUploadProtection();
+    });
+  }
+  next();
+});
 
 router.use(healthRouter);
 router.use(authRouter);

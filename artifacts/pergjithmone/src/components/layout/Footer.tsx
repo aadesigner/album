@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Link } from 'wouter';
-import { useGetAppSettings } from '@workspace/api-client-react-tsconfig';
+import { useDisplayAppSettings as useGetAppSettings } from '@/lib/publicContentCache';
 import { Instagram } from 'lucide-react';
 import { ChromeLock } from './ChromeLock';
 import { fillBackground, webThemeFromSettings, type WebThemeConfig } from '@/lib/webTheme';

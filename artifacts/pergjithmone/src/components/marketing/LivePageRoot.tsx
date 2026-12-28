@@ -61,7 +61,7 @@ export function LivePageRoot({
   const [inspectorOpen, setInspectorOpen] = useState(() => isLiveAdminEdit());
   const [preview, setPreview] = useState<'desktop' | 'mobile'>('desktop');
 
-  const { data, isFetched } = useQuery({
+  const { data, isError, refetch } = useQuery({
     queryKey: ['marketing-page', slug],
     queryFn: () => fetchPublishedPage(slug),
     staleTime: 5 * 60_000,
@@ -70,6 +70,7 @@ export function LivePageRoot({
   });
 
   const setMode = useCallback((on: boolean) => {
+    if (on && isError) void refetch();
     setLiveAdminEdit(on);
     setEnabled(on);
     if (on) {
@@ -78,13 +79,14 @@ export function LivePageRoot({
       setPreview('desktop');
       setInspectorOpen(false);
     }
-  }, []);
+  }, [isError, refetch]);
 
   const openInspector = useCallback(() => {
     setInspectorOpen(true);
   }, []);
 
-  const ready = isFetched || data !== undefined;
+  // Never edit on top of defaults: a failed load would overwrite the saved page.
+  const ready = data !== undefined;
   const editing = isAdmin && enabled && ready;
 
   const page = (
@@ -97,6 +99,7 @@ export function LivePageRoot({
       {isAdmin && (
         <AdminModeChrome
           slug={slug}
+          loadError={isError}
           enabled={enabled}
           preview={preview}
           onPreviewChange={setPreview}
@@ -155,6 +158,7 @@ function ChromeIcon({
 
 function AdminModeChrome({
   slug,
+  loadError,
   enabled,
   preview,
   onPreviewChange,
@@ -163,6 +167,7 @@ function AdminModeChrome({
   onEnabledChange,
 }: {
   slug: PageSlug;
+  loadError: boolean;
   enabled: boolean;
   preview: 'desktop' | 'mobile';
   onPreviewChange: (next: 'desktop' | 'mobile') => void;
@@ -233,7 +238,7 @@ function AdminModeChrome({
         throw new Error(body.error || 'Save failed');
       }
       const saved = (body.content || content) as Record<string, unknown>;
-      editor.replace(saved);
+      editor.commitSaved(editor.content, saved);
       queryClient.setQueryData(['marketing-page', slug], {
         content: saved,
         updatedAt: body.updatedAt ?? new Date().toISOString(),
@@ -434,6 +439,15 @@ function AdminModeChrome({
         </div>
       )}
 
+      {enabled && !editor && loadError && (
+        <div
+          className="fixed z-[81] flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] shadow-lg max-w-[16rem]"
+          style={{ right: 12, bottom: 72, background: '#FDECEC', color: '#9B1C1C' }}
+        >
+          <AlertTriangle size={13} />
+          {sq ? 'Faqja e ruajtur nuk u ngarkua. Rifresko faqen.' : 'The saved page could not be loaded. Refresh the page.'}
+        </div>
+      )}
       {saveError && (
         <div
           className="fixed z-[81] flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] shadow-lg max-w-[16rem]"

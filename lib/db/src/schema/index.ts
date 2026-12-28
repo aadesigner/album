@@ -8,3 +8,5 @@ export * from "./orders";
 export * from "./settings";
 export * from "./analytics";
 export * from "./security";
+export * from "./admin-upload-backups";
+export * from "./app-settings-history";

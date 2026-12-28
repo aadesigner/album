@@ -5,26 +5,46 @@ import fs from "fs";
 import sharp from "sharp";
 import { logger } from "../lib/logger";
 import { getSecuritySettings } from "../lib/securitySettings";
+import { requireAdmin } from "../lib/auth";
+import { backupAdminUpload, restoreAdminUpload } from "../lib/adminUploadBackup";
 import {
   ensureDataDirs,
+  getAdminUploadsDir,
   getUploadsDir,
+  isAdminUploadPath,
   hasPersistentStorage,
   uploadFilePathCandidates,
   uploadsDir,
 } from "../lib/dataDir";
 import { sniffImageFormat } from "../lib/imageSniff";
+import { getUploadPreview, parsePreviewSize } from "../lib/uploadPreview";
+import { moveToAdminUploads } from "../lib/uploadCleanup";
 
 const router: IRouter = Router();
 
 ensureDataDirs();
 export { uploadsDir };
 
+function wantsAdminStorage(req: Request): boolean {
+  return req.query.scope === "admin";
+}
+
+function adminStorageGuard(req: Request, res: Response, next: NextFunction) {
+  if (!wantsAdminStorage(req)) {
+    next();
+    return;
+  }
+  requireAdmin(req, res, next).catch(next);
+}
+
 const storage = multer.diskStorage({
   // Resolve on every upload so we never bake an ephemeral /app path at boot.
-  destination: (_req, _file, cb) => {
+  destination: (req, _file, cb) => {
     try {
       ensureDataDirs();
-      const dir = getUploadsDir();
+      const dir = wantsAdminStorage(req) && req.user?.role === "admin"
+        ? getAdminUploadsDir()
+        : getUploadsDir();
       fs.mkdirSync(dir, { recursive: true });
       cb(null, dir);
     } catch (err) {
@@ -230,7 +250,8 @@ async function compressUpload(
 /** Block uploads onto ephemeral disk in production — otherwise Design Studio /
  *  category covers / album photos look fine until the next Railway build wipes them. */
 function requirePersistentUploads(_req: Request, res: Response, next: NextFunction) {
-  if (process.env.NODE_ENV === "production" && !hasPersistentStorage()) {
+  const deployed = process.env.NODE_ENV === "production" || Boolean(process.env.RAILWAY_ENVIRONMENT);
+  if (deployed && !hasPersistentStorage()) {
     logger.error(
       { uploadsDir: getUploadsDir() },
       "Rejecting upload: no persistent volume at /data",
@@ -244,6 +265,21 @@ function requirePersistentUploads(_req: Request, res: Response, next: NextFuncti
   next();
 }
 
+/** Admin images only count as saved once their database backup exists. */
+async function ensureAdminBackup(filePath: string, res: Response): Promise<boolean> {
+  if (!isAdminUploadPath(filePath)) return true;
+  try {
+    await backupAdminUpload(filePath);
+    moveToAdminUploads([path.basename(filePath)]);
+    return true;
+  } catch (err) {
+    logger.error({ err, filePath }, "Admin image backup failed — rejecting upload");
+    fs.unlink(filePath, () => {});
+    res.status(503).json({ error: "Could not save a backup of this image. Please try again." });
+    return false;
+  }
+}
+
 // POST /uploads/image
 // Intentionally not behind requireAuth: the AI-album flow lets a visitor
 // pick a category and upload photos before they've registered, so they
@@ -253,6 +289,7 @@ function requirePersistentUploads(_req: Request, res: Response, next: NextFuncti
 router.post(
   "/uploads/image",
   requirePersistentUploads,
+  adminStorageGuard,
   receiveImage,
   async (req, res): Promise<void> => {
     if (!req.file) {
@@ -315,6 +352,7 @@ router.post(
         detectedMeta,
       );
       const filename = path.basename(finalPath);
+      if (!(await ensureAdminBackup(finalPath, res))) return;
       res.json({
         url: `/api/uploads/files/${filename}`,
         filename,
@@ -331,7 +369,9 @@ router.post(
         return;
       }
       // Fall back to the untouched original rather than losing the upload.
-      const kept = path.basename(withSafeExtension(req.file.path, detectedFormat));
+      const keptPath = withSafeExtension(req.file.path, detectedFormat);
+      const kept = path.basename(keptPath);
+      if (!(await ensureAdminBackup(keptPath, res))) return;
       res.json({
         url: `/api/uploads/files/${kept}`,
         filename: kept,
@@ -343,7 +383,7 @@ router.post(
 );
 
 // Serve uploaded files
-router.get("/uploads/files/:filename", (req, res): void => {
+router.get("/uploads/files/:filename", async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.filename)
     ? req.params.filename[0]
     : req.params.filename;
@@ -352,19 +392,46 @@ router.get("/uploads/files/:filename", (req, res): void => {
     res.status(400).json({ error: "Invalid filename" });
     return;
   }
-  const filePath = uploadFilePathCandidates(raw).find((p) => fs.existsSync(p));
+  let filePath = uploadFilePathCandidates(raw).find((p) => {
+    try {
+      return fs.statSync(p).size > 0;
+    } catch {
+      return false;
+    }
+  });
+  if (!filePath) {
+    filePath = (await restoreAdminUpload(raw).catch((err) => {
+      logger.warn({ err, filename: raw }, "Admin image restore failed");
+      return null;
+    })) ?? undefined;
+  }
   if (!filePath) {
     // Never let a CDN or browser remember a miss.
     res.setHeader("Cache-Control", "no-store");
     res.status(404).json({ error: "File not found" });
     return;
   }
+  const previewSize = parsePreviewSize(req.query.w);
+  let served = filePath;
+  // Only admin artwork is resized; customer photos keep their original file.
+  let cacheControl = "public, max-age=31536000, immutable";
+  if (previewSize && isAdminUploadPath(filePath)) {
+    try {
+      served = await getUploadPreview(filePath, previewSize);
+    } catch (err) {
+      logger.warn({ err, filename: raw, size: previewSize }, "Upload preview failed — serving original");
+      cacheControl = "no-store";
+    }
+  } else if (previewSize) {
+    // It may become admin artwork later, so do not pin the original forever.
+    cacheControl = "public, max-age=86400";
+  }
   // Filenames are content-addressed (timestamp + random suffix) and never
   // reused for different content, so it's safe to cache these aggressively.
-  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.setHeader("Cache-Control", cacheControl);
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.sendFile(filePath);
+  res.sendFile(served);
 });
 
 export default router;

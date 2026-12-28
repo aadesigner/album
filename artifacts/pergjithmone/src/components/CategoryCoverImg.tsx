@@ -6,6 +6,7 @@ import {
   phoneSafeImageSrc,
   resolvePublicImageSrc,
 } from '@/lib/categoryImages';
+import { previewImageSrc } from '@/lib/previewImage';
 
 /** Keyboard + click handlers for photo tiles — iOS will not paint <img> inside <button>. */
 export function coverPressable(onClick: () => void, label?: string) {
@@ -87,7 +88,7 @@ export function CategoryCoverImg({
     >
       {showImg && src ? (
         <img
-          src={src}
+          src={previewImageSrc(src, 640)}
           alt={alt}
           referrerPolicy="no-referrer"
           decoding="async"

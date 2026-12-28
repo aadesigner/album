@@ -6,7 +6,8 @@ import {
   ChevronDown, FolderOpen, UserRound, Shield, LogOut, X,
   Sparkles, Images, CircleDollarSign, Wand2, Package, ArrowUpRight,
 } from 'lucide-react';
-import { useGetAppSettings, type User } from '@workspace/api-client-react-tsconfig';
+import type { User } from '@workspace/api-client-react-tsconfig';
+import { useDisplayAppSettings as useGetAppSettings } from '@/lib/publicContentCache';
 import { offerBarCopy, parseOfferBar } from '@/lib/offerBar';
 import { fillBackground, webThemeFromSettings, type WebThemeConfig } from '@/lib/webTheme';
 import { OfferBarStrip } from './OfferBarStrip';

@@ -13,6 +13,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { MicrosoftClarity } from '@/components/MicrosoftClarity';
+import { installPublicContentCache } from '@/lib/publicContentCache';
 
 /** Retry failed dynamic imports — flaky networks otherwise surface as a full-page error. */
 function lazyRetry<T extends ComponentType<any>>(
@@ -141,6 +142,8 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+installPublicContentCache(queryClient);
 
 function ScrollToTop() {
   const [loc] = useLocation();

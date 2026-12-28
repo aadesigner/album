@@ -38,7 +38,7 @@ function asMode(raw: unknown, fallback: string): "solid" | "gradient" {
   return raw === "gradient" ? "gradient" : "solid";
 }
 
-export function parseWebTheme(raw: unknown): typeof WEB_THEME_DEFAULTS & Record<string, string> {
+export function parseWebTheme(raw: unknown): Record<keyof typeof WEB_THEME_DEFAULTS, string> {
   let src: Record<string, unknown> = {};
   if (typeof raw === "string") {
     try {

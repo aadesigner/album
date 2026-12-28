@@ -35,7 +35,8 @@ export function pageSettingKey(slug: PageSlug): string {
 export async function fetchPublishedPage(slug: PageSlug): Promise<{ content: unknown; updatedAt?: string | null }> {
   const r = await fetch(`/api/pages/${slug}`, { credentials: 'include' });
   if (!r.ok) throw new Error(`Failed to load page (${r.status})`);
-  const body = await r.json().catch(() => ({}));
+  const body = await r.json();
+  if (!body || typeof body !== 'object' || !('content' in body)) throw new Error('Invalid page response');
   return { content: body.content ?? {}, updatedAt: body.updatedAt ?? null };
 }
 

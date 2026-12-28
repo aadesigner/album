@@ -77,7 +77,7 @@ import {
   type EditorElement, type DE, type DesignDef, type LayoutZone, type LayoutDef, type DesignOverrides,
 } from '@/lib/designs';
 import { parseEditorElements, makeStickerElement, type EditorElementAsset } from '@/lib/editorElements';
-import { resolvePublicImageSrc } from '@/lib/categoryImages';
+import { previewImageSrc } from '@/lib/previewImage';
 import { mergeEditorLayouts, layoutZoneToElement, isLayoutSlotFrame, stripLayoutSlots } from '@/lib/editorLayouts';
 import { isStrokeOnlyShape, shapePathForElement } from '@/lib/shapes';
 import { getEmptyInnerPageNumbers } from '@/lib/pageContent';
@@ -288,6 +288,11 @@ function isInsideLiningRole(role: PageRole | string | null | undefined): boolean
 /** Editable content pages only — linings stay locked endpapers. */
 function isEditablePaperRole(role: PageRole | string | null | undefined): boolean {
   return role === 'inner';
+}
+
+/** Text and design elements can go on inner pages and both outer covers. */
+function canAddFreeContent(role: PageRole | string | null | undefined): boolean {
+  return role === 'inner' || role === 'front_cover' || role === 'back_cover';
 }
 
 export interface PageDef { dbId: number; role: PageRole; pageNumber?: number; contentJson?: string | null }
@@ -798,7 +803,7 @@ function KImgEl({el,isSelected,isDropTarget,onSelect,onChange,onGestureStart,onD
   onExitPhotoAdjust?: () => void;
   onCanPanChange?: (canPan: boolean) => void;
 }) {
-  const img = useCachedImage(el.src);
+  const img = useCachedImage(el.sticker && el.src ? previewImageSrc(el.src, 1200) : el.src);
   const transformStartRef = useRef({ w: el.w, h: el.h });
   // Live geometry — parent re-renders mid-drag must not snap Konva back to stale props.
   const gestureActiveRef = useRef(false);
@@ -4106,8 +4111,10 @@ function EditorArtGrid({
           style={{ background: 'repeating-conic-gradient(#F3F0EA 0% 25%, #FAF8F4 0% 50%) 50% / 12px 12px' }}
         >
           <img
-            src={resolvePublicImageSrc(it.src) || it.src}
+            src={previewImageSrc(it.src, 240)}
             alt={it.name || ''}
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-contain p-1 pointer-events-none"
             draggable={false}
           />
@@ -4263,7 +4270,7 @@ function Sidebar({tab,onTab,photos,onUpload,uploading,onAddPhoto,onAddText,onAdd
       </div>
       {selectedId && (
         <div className="px-3 py-2.5 border-t border-neutral-100 flex-shrink-0">
-          <button onClick={onDelete}
+          <button onClick={() => onDelete()}
             className="w-full py-2 flex items-center justify-center gap-1.5 text-red-500 hover:bg-red-50 rounded-xl text-xs font-medium transition-colors">
             <Trash2 size={13}/>{lang==='sq'?'Fshi elementin':'Delete element'}
           </button>
@@ -5684,6 +5691,18 @@ export default function Editor() {
     () => parseEditorElements((appSettings as any)?.editorElements),
     [appSettings],
   );
+  // Warm the small icon previews so the Text / Art tab opens instantly.
+  useEffect(() => {
+    if (!catalogElements.length) return;
+    const t = window.setTimeout(() => {
+      for (const it of catalogElements.slice(0, 24)) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = previewImageSrc(it.src, 240);
+      }
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [catalogElements]);
   const designsCatalog = useMemo(() => {
     const all = buildDesignCatalog(designOverrides, customDesigns, designDisplay);
     if (!hiddenDesignIds.length) return all;
@@ -5757,7 +5776,11 @@ export default function Editor() {
   },[project,spreads,deletingSpread,minInnerPages,getToken,projectId,lang,refetchProject,isOrdered]);
 
   const addText=useCallback((style?:{fontSize?:number;fontStyle?:string;align?:'left'|'center'|'right'})=>{
-    if (isOrdered || !activePageId || !isEditablePaperRole(activePageRole)) return;
+    if (isOrdered || !activePageId || !canAddFreeContent(activePageRole)) return;
+    const els=liveContent.current[activePageId]??[];
+    const coverBg = activePageRole === 'inner' ? undefined : els.find(e => e.type === 'background');
+    const coverColor = coverBg && !coverBg.src ? (coverBg.bgGradientFrom || coverBg.bgColor) : undefined;
+    const darkCover = !!coverColor && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(coverColor.trim()) && !isLightColor(coverColor);
     const text=lang==='sq'?'Shto tekstin tënd...':'Your text here...';
     const fontSize=style?.fontSize??30;
     const fontFamily='Georgia, serif';
@@ -5766,16 +5789,15 @@ export default function Editor() {
     const el:EditorElement={id:`txt-${Date.now()}`,type:'text',
       text,x:Math.round((DESIGN_W-box.w)/2),y:Math.round(canvasH/2-box.h/2),
       w:box.w,h:box.h,rotation:0,
-      fontSize,fontFamily,fill:'#1a1a1a',
+      fontSize,fontFamily,fill:darkCover?'#FFFFFF':'#1a1a1a',
       align:style?.align??'center',fontStyle,opacity:1};
-    const els=liveContent.current[activePageId]??[];
     updatePage(activePageId,[...els,el]);
     // Select only — double-tap opens the keyboard / inline editor.
     setSelectedId(el.id);
   },[activePageId,activePageRole,lang,updatePage,canvasH,isOrdered]);
 
   const addSticker=useCallback((url:string, at?: {x:number;y:number})=>{
-    if (isOrdered || !activePageId || !url || !isEditablePaperRole(activePageRole)) return;
+    if (isOrdered || !activePageId || !url || !canAddFreeContent(activePageRole)) return;
     const els=liveContent.current[activePageId]??[];
     const el=makeStickerElement(url, canvasH, at);
     updatePage(activePageId,[...els,el]);
@@ -5785,7 +5807,7 @@ export default function Editor() {
   const placeStickerOnPage=useCallback((pageId:number, url:string, x:number, y:number)=>{
     if (isOrdered || !url) return;
     const page = spreads.flatMap(s => [s.left, s.right]).find(p => p?.dbId === pageId);
-    if (!page || !isEditablePaperRole(page.role)) return;
+    if (!page || !canAddFreeContent(page.role)) return;
     const els=liveContent.current[pageId]??[];
     const el=makeStickerElement(url, canvasH, { x, y });
     updatePage(pageId,[...els,el]);
@@ -6507,7 +6529,7 @@ export default function Editor() {
                   <Icon size={20}/>{label}
                 </button>
               ))}
-              <button onClick={deleteSelected}
+              <button onClick={() => deleteSelected()}
                 disabled={!selectedId || selectedIsBackground || selectedIsLayoutSlot}
                 className={`flex flex-col items-center gap-0.5 flex-1 py-1.5 rounded-xl text-[10px] transition-colors ${selectedId && !selectedIsBackground && !selectedIsLayoutSlot?'text-red-400 active:bg-red-50':'text-neutral-200 pointer-events-none'}`}>
                 <Trash2 size={20}/>{lang==='sq'?'Fshi':'Delete'}

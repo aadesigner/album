@@ -7,6 +7,7 @@ import { logger } from "./logger";
 import { ensureDataDirs, getPdfsDir, getUploadsDir, pdfsDir } from "./dataDir";
 import { renderProjectPdf, parsePageElements, type PdfRenderPage } from "./pdfRenderer";
 import { getSecuritySettings } from "./securitySettings";
+import { restoreMissingAdminUploads } from "./adminUploadBackup";
 import { pageHasUnresolvedDevicePhotos } from "./pageContentBlank";
 import {
   collectUploadFilenamesFromPages,
@@ -171,6 +172,7 @@ async function loadRenderInput(
   });
 
   const contentJsons = pages.map((p) => p.contentJson);
+  await restoreMissingAdminUploads(collectUploadFilenamesFromPages(contentJsons));
   if (!opts.allowMissingUploads) {
     const unresolved = pages.filter((p) => pageHasUnresolvedDevicePhotos(p.contentJson));
     if (unresolved.length > 0) {
@@ -379,6 +381,7 @@ async function preparePdfGeneration(
     .where(eq(projectPagesTable.projectId, projectId));
   // Strict for client checkout; admin recovery may skip this.
   if (!opts.allowMissingUploads) {
+    await restoreMissingAdminUploads(collectUploadFilenamesFromPages(pages.map((p) => p.contentJson)));
     assertAlbumUploadsOnDisk(pages.map((p) => p.contentJson), projectId);
   }
 

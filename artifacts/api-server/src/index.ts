@@ -26,7 +26,7 @@ if (Number.isNaN(port) || port <= 0) {
 }
 
 try {
-  ensureSchema();
+  await ensureSchema();
 } catch (err) {
   logger.error({ err }, "Schema push failed — refusing to start with empty/broken DB");
   process.exit(1);
@@ -51,6 +51,10 @@ app.listen(port, (err) => {
   Promise.all([seedCatalog(), seedSuperAdmin(), backfillLastLoginAt()]).catch((seedErr) => {
     logger.error({ err: seedErr }, "Failed during startup seed");
   });
+
+  import("./lib/sharedUploads")
+    .then((m) => m.startAdminUploadProtection())
+    .catch((err) => logger.error({ err }, "Failed to protect admin uploads"));
 
   import("./lib/autoWiper")
     .then((m) => m.startAutoWiper())

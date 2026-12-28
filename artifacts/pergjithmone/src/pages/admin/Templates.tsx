@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
 import { AdminModal } from '@/components/admin/AdminModal';
+import { previewImageSrc } from '@/lib/previewImage';
 import {
   useListAdminTemplates, useListAdminCategories,
   useCreateAdminTemplate, useUpdateAdminTemplate, useDeleteAdminTemplate,
@@ -70,7 +71,7 @@ function CoverThumb({ src, label }: { src?: string | null; label: string }) {
   return (
     <div className="w-full h-full" style={{ background: ALPHA_CHECKER }}>
       <img
-        src={src}
+        src={previewImageSrc(src, 640)}
         alt=""
         className="w-full h-full object-contain"
         loading="lazy"

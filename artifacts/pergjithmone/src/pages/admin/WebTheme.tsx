@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
+import { SettingsUnavailable } from '@/components/admin/SettingsUnavailable';
 import {
   useGetAdminSettings,
   useUpdateAdminSettings,
@@ -413,7 +414,7 @@ function FooterPreview({ theme, siteName }: { theme: WebThemeConfig; siteName: s
 
 export default function AdminWebTheme() {
   const queryClient = useQueryClient();
-  const { data: settings, isLoading } = useGetAdminSettings();
+  const { data: settings, isLoading, refetch: refetchSettings } = useGetAdminSettings();
   const updateSettings = useUpdateAdminSettings();
   const s = settings as Record<string, unknown> | undefined;
 
@@ -462,6 +463,14 @@ export default function AdminWebTheme() {
         <div className="flex items-center justify-center py-24" style={{ color: ADMIN.muted }}>
           <Loader2 className="animate-spin" size={22} />
         </div>
+      </AdminLayout>
+    );
+  }
+
+  if (!settings) {
+    return (
+      <AdminLayout>
+        <SettingsUnavailable onRetry={() => void refetchSettings()} />
       </AdminLayout>
     );
   }

@@ -22,6 +22,7 @@ import { FontPicker } from '@/components/FontPicker';
 import { Input } from '@/components/ui/input';
 import { getAt, isBiText, isImgRef, type BiText, type ImgRef } from '@/lib/marketingPages';
 import { uploadErrorMessage, uploadImageToApi } from '@/lib/uploadImage';
+import { previewImageSrc } from '@/lib/previewImage';
 import { ACCEPT_SAFE_IMAGES } from '@/lib/acceptedImages';
 import { usePageEditor } from './PageEditorContext';
 
@@ -103,7 +104,7 @@ export function PageInspector() {
           onUpload={async (file) => {
             setUploading(true);
             try {
-              const url = await uploadImageToApi(file, getToken());
+              const url = await uploadImageToApi(file, getToken(), { adminAsset: true });
               editor.patch(path, { src: url } satisfies ImgRef);
             } catch (err) {
               window.alert(uploadErrorMessage(err, 'en'));
@@ -562,7 +563,7 @@ function ImageFields({
     <div className="space-y-3">
       {src && (
         <div className="rounded-xl overflow-hidden border" style={{ borderColor: LINE }}>
-          <img src={src} alt="" className="w-full object-cover max-h-44" />
+          <img src={previewImageSrc(src, 640)} alt="" className="w-full object-cover max-h-44" />
         </div>
       )}
       <Input

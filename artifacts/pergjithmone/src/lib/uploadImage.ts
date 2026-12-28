@@ -29,7 +29,7 @@ function parseErrorBody(raw: string): string {
 export async function uploadImageToApi(
   file: File,
   _token?: string | null,
-  opts?: { skipCompression?: boolean },
+  opts?: { skipCompression?: boolean; adminAsset?: boolean },
 ): Promise<string> {
   const alreadyCompressed = !!opts?.skipCompression
     && file.size <= 4 * 1024 * 1024
@@ -38,7 +38,8 @@ export async function uploadImageToApi(
   const fd = new FormData();
   fd.append('file', compressed);
   // authFetch attaches a fresh access token (and retries once after refresh).
-  const r = await authFetch('/api/uploads/image', {
+  const endpoint = opts?.adminAsset ? '/api/uploads/image?scope=admin' : '/api/uploads/image';
+  const r = await authFetch(endpoint, {
     method: 'POST',
     body: fd,
     ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -82,6 +83,11 @@ export function uploadErrorMessage(err: unknown, lang: 'sq' | 'en'): string {
     return lang === 'sq'
       ? 'Ruajtja lokale e fotove dështoi. Çaktivizoni mënyrën private dhe provoni përsëri.'
       : 'Could not save photos on this device. Turn off private/incognito mode and try again.';
+  }
+  if (/Photo storage is not mounted/i.test(raw)) {
+    return lang === 'sq'
+      ? 'Hapësira e përhershme e ruajtjes nuk është e lidhur. Fotoja nuk u ruajt.'
+      : 'Permanent photo storage is not connected, so this image was not saved.';
   }
   if (/too many uploads|slow down|429/i.test(raw)) {
     return lang === 'sq'

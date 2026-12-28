@@ -13,10 +13,11 @@ import {
 } from '@/lib/designMeta';
 import {
   BLANK_STARTER_ID, parseCustomDesigns, buildDesignCatalog, parseDesignDisplay,
-  sortDesignsByPriority,
+  sortDesignsByPriority, DESIGN_W,
   designFrontElements, type DesignDef, type DesignOverrides,
 } from '@/lib/designs';
-import { ResponsiveDesignCatalogThumb } from '@/components/PageThumb';
+import { ResponsiveDesignCatalogThumb, RESPONSIVE_THUMB_WIDTH, thumbPreviewSize } from '@/components/PageThumb';
+import { previewImageSrc } from '@/lib/previewImage';
 import { SEOMeta } from '@/components/SEOMeta';
 import { useToast } from '@/hooks/use-toast';
 import { CategoryCoverImg, coverPressable } from '@/components/CategoryCoverImg';
@@ -31,18 +32,14 @@ function preloadDesignAssets(designs: DesignDef[]) {
   for (const d of designs) {
     for (const el of designFrontElements(d)) {
       const src = el.src || (el.type === 'background' ? el.src : undefined);
-      if (!src || seen.has(src)) continue;
-      if (src.startsWith('data:')) continue;
-      seen.add(src);
+      if (!src || src.startsWith('data:')) continue;
+      // Same preview the catalog cards render, so nothing is downloaded twice.
+      const url = previewImageSrc(src, thumbPreviewSize(el, RESPONSIVE_THUMB_WIDTH / DESIGN_W));
+      if (seen.has(url)) continue;
+      seen.add(url);
       const img = new Image();
       img.decoding = 'async';
-      img.src = src;
-    }
-    if (d.thumbPhoto && !seen.has(d.thumbPhoto)) {
-      seen.add(d.thumbPhoto);
-      const img = new Image();
-      img.decoding = 'async';
-      img.src = d.thumbPhoto;
+      img.src = url;
     }
   }
 }

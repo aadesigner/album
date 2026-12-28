@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
+import { SettingsUnavailable, SETTINGS_NOT_LOADED } from '@/components/admin/SettingsUnavailable';
 import {
   useGetAdminSettings, useUpdateAdminSettings,
   getGetAdminSettingsQueryKey, getGetAppSettingsQueryKey,
@@ -144,7 +145,7 @@ function settingsFingerprint(values: any) {
 
 export default function AdminSettings() {
   const queryClient = useQueryClient();
-  const { data: settings, isLoading } = useGetAdminSettings();
+  const { data: settings, isLoading, refetch: refetchSettings } = useGetAdminSettings();
   const updateSettings = useUpdateAdminSettings();
   const s = settings as any;
 
@@ -267,6 +268,10 @@ export default function AdminSettings() {
   };
 
   const onSubmit = async (values: any) => {
+    if (!s) {
+      setSaveError(SETTINGS_NOT_LOADED);
+      return;
+    }
     const payload = buildSettingsPayload(values);
     const fp = JSON.stringify(payload);
     if (fp === lastSavedFp.current) return;
@@ -389,6 +394,8 @@ export default function AdminSettings() {
 
         {isLoading ? (
           <div className="space-y-4">{[1,2,3].map(i=><div key={i} className="h-32 animate-pulse rounded-2xl" style={{ background: ADMIN.blushSoft }}/>)}</div>
+        ) : !settings ? (
+          <SettingsUnavailable onRetry={() => void refetchSettings()} />
         ) : (
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
@@ -910,7 +917,7 @@ export default function AdminSettings() {
             title="Design Visibility"
             desc={`${hiddenIds.size > 0 ? `${hiddenIds.size} hidden.` : 'All visible.'} Tap a design to show or hide it. Saves right away.`}
           />
-          {!isLoading && (
+          {!isLoading && !!settings && (
             <div className="space-y-6">
               {designsByCategory.map(({ cat, label, designs }) => (
                 designs.length === 0 ? null : (

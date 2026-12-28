@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from 'react';
 import { ensureEditorFonts } from '@/lib/editorFonts';
+import { previewImageSrc } from '@/lib/previewImage';
 import { MarketingLayout } from '@/components/layout/MarketingLayout';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { SEOMeta } from '@/components/SEOMeta';
@@ -192,7 +193,7 @@ function MiniPage({ elements, w, h }: { elements: DE[]; w: number; h: number }) 
   return (
     <div style={{ position: 'absolute', inset: 0, background: bgStyle, overflow: 'hidden' }}>
       {imgs.map((el, i) => (
-        <img key={i} src={el.src} draggable={false} alt=""
+        <img key={i} src={previewImageSrc(el.src, 1200)} draggable={false} alt=""
           referrerPolicy="no-referrer"
           decoding="async"
           loading={i === 0 ? 'eager' : 'lazy'}
@@ -298,7 +299,7 @@ function DemoBook3D({ lang, size }: { lang: 'sq' | 'en'; size?: number }) {
         if (el.type === 'image' && el.src) {
           const img = new Image();
           img.referrerPolicy = 'no-referrer';
-          img.src = el.src;
+          img.src = previewImageSrc(el.src, 1200);
         }
       });
     });
@@ -715,7 +716,7 @@ function ExamplesView() {
               <div className="flex flex-wrap justify-center gap-2 mt-8">
                 {photoKeys.map((key) => (
                   <Editable key={key} path={`photos.${key}`} kind="image" as="div" className="w-12 h-12 overflow-hidden rounded">
-                    <img src={p.img(`photos.${key}`)} alt="" className="w-full h-full object-cover" />
+                    <img src={previewImageSrc(p.img(`photos.${key}`), 240)} alt="" className="w-full h-full object-cover" />
                   </Editable>
                 ))}
               </div>

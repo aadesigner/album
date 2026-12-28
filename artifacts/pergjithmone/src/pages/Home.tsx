@@ -4,7 +4,7 @@ import { SEOMeta } from '@/components/SEOMeta';
 import { Link } from 'wouter';
 import { motion, useMotionValue, useSpring, useTransform, AnimatePresence } from 'framer-motion';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
-import { useListCategories, useGetAppSettings } from '@workspace/api-client-react-tsconfig';
+import { useDisplayCategories as useListCategories, useDisplayAppSettings as useGetAppSettings } from '@/lib/publicContentCache';
 import {
   CAT_IMG_BY_SLUG,
   DEFAULT_CATEGORIES,
@@ -19,6 +19,7 @@ import {
 } from '@/lib/designs';
 import { PageThumb, ResponsivePageThumb } from '@/components/PageThumb';
 import { CategoryCoverImg } from '@/components/CategoryCoverImg';
+import { previewImageSrc } from '@/lib/previewImage';
 import { ensureEditorFonts } from '@/lib/editorFonts';
 import { usePageFields } from '@/components/marketing/PageContent';
 import { LivePageRoot } from '@/components/marketing/LivePageRoot';
@@ -113,6 +114,7 @@ const ALBUM_STYLES: AlbumStyle[] = [
 
 /** Wider Unsplash crop for full-bleed hero BGs. */
 function heroBgUrl(src: string): string {
+  if (src.includes('uploads/files/')) return previewImageSrc(src, 1600);
   try {
     const u = new URL(src);
     if (!u.hostname.includes('unsplash.com')) return src;
@@ -235,14 +237,6 @@ function LivingAlbumBook({
 
   useEffect(() => { void ensureEditorFonts(); }, []);
 
-  useEffect(() => {
-    for (const el of coverEls) {
-      if ((el.type === 'image' || el.type === 'background') && el.src) {
-        const img = new Image();
-        img.src = el.src;
-      }
-    }
-  }, [coverEls]);
 
   // Slim hardcover album — not a thick novel. Pages sit flush with the cover.
   const spineD = size === 'hero' ? 10 : 6;
@@ -397,7 +391,7 @@ function LivingAlbumBook({
                 />
               ) : (
                 <img
-                  src={style.img}
+                  src={previewImageSrc(style.img, 640)}
                   alt=""
                   draggable={false}
                   loading="eager"
@@ -486,12 +480,17 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
     }
   }, [idx]);
 
+  const wallpapers = ALBUM_STYLES.map((s, i) => heroBgUrl(p.img(`styles.${i}.wallpaper`, s.img))).join('\n');
   useEffect(() => {
-    for (const s of ALBUM_STYLES) {
-      const img = new Image();
-      img.src = heroBgUrl(s.img);
-    }
-  }, []);
+    // Wait for the saved page content so the default photos are not downloaded for nothing.
+    const t = window.setTimeout(() => {
+      for (const src of wallpapers.split('\n')) {
+        const img = new Image();
+        img.src = src;
+      }
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [wallpapers]);
 
   const go = (d: number) => {
     setIdx(i => (i + d + ALBUM_STYLES.length) % ALBUM_STYLES.length);
@@ -603,6 +602,9 @@ function HeroAlbum({ lang }: { lang: 'sq' | 'en' }) {
           backdropFilter: reduced ? 'none' : 'blur(20px) saturate(0.68)',
           WebkitBackdropFilter: reduced ? 'none' : 'blur(20px) saturate(0.68)',
           background: `linear-gradient(90deg, ${style.wash}e8 0%, ${style.wash}88 62%, transparent 100%)`,
+          // Fade the blur itself, otherwise its right edge cuts the photo in half.
+          WebkitMaskImage: 'linear-gradient(90deg, black 55%, transparent 100%)',
+          maskImage: 'linear-gradient(90deg, black 55%, transparent 100%)',
           transition: 'background 0.7s ease',
         }}
       />
@@ -1598,7 +1600,7 @@ function HomeView() {
           <div className="flex items-center justify-center gap-3">
             <Editable path="testimonial.photo" kind="image" as="div">
             <img
-              src={p.img('testimonial.photo', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=80&q=80&fit=crop&crop=face')}
+              src={previewImageSrc(p.img('testimonial.photo', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=80&q=80&fit=crop&crop=face'), 240)}
               className="w-10 h-10 rounded-full object-cover opacity-70"
               alt=""
             />

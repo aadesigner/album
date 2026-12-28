@@ -3,6 +3,7 @@ import { Stage, Layer, Rect, Text as KonvaText, Image as KonvaImage, Transformer
 import { AdminLayout, ADMIN } from '@/components/layout/AdminLayout';
 import { useDesignVisibility } from '@/lib/designVisibility';
 import { AdminModal } from '@/components/admin/AdminModal';
+import { SettingsUnavailable, SETTINGS_NOT_LOADED } from '@/components/admin/SettingsUnavailable';
 import { useGetAdminSettings, useUpdateAdminSettings, getGetAdminSettingsQueryKey, getGetAppSettingsQueryKey, useListBookSizes } from '@workspace/api-client-react-tsconfig';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -187,7 +188,7 @@ const COVER_GRADIENT_PRESETS: { from: string; to: string; dir: 'tb' | 'lr' | 'di
 ];
 
 async function uploadStudioImage(file: File, token: string | null): Promise<string> {
-  return uploadImageToApi(file, token);
+  return uploadImageToApi(file, token, { adminAsset: true });
 }
 
 /** Read natural pixel size before upload so graphic frames keep aspect (no cover-crop). */
@@ -1235,9 +1236,15 @@ function loadCoverDrafts(design: DesignDef, omitted: string[] = []): { front: Ed
 }
 
 export default function AdminDesignStudio() {
-  const { data: settings, isLoading } = useGetAdminSettings();
+  const { data: settings, isLoading, refetch: refetchSettings } = useGetAdminSettings();
   const { data: bookSizesRaw } = useListBookSizes();
-  const updateSettings = useUpdateAdminSettings();
+  const settingsMutation = useUpdateAdminSettings();
+  const updateSettings = {
+    mutateAsync: (vars: Parameters<typeof settingsMutation.mutateAsync>[0]) => {
+      if (!settings) return Promise.reject(new Error(SETTINGS_NOT_LOADED));
+      return settingsMutation.mutateAsync(vars);
+    },
+  };
   const queryClient = useQueryClient();
   const { getToken } = useAuth();
   const s = settings as any;
@@ -2427,6 +2434,8 @@ export default function AdminDesignStudio() {
           <div className="flex items-center gap-2 text-sm py-20 justify-center" style={{ color: ADMIN.muted }}>
             <Loader2 className="animate-spin" size={16} /> Loading designs…
           </div>
+        ) : !settings ? (
+          <SettingsUnavailable onRetry={() => void refetchSettings()} />
         ) : (
           <div className={`grid grid-cols-1 md:grid-cols-[160px_minmax(0,1fr)_minmax(240px,280px)] xl:grid-cols-[200px_minmax(0,1fr)_minmax(260px,300px)] gap-2 min-w-0 ${panelH}`}>
             {/* Left: catalog */}

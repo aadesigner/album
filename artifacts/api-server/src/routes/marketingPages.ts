@@ -4,6 +4,7 @@ import { db } from "@workspace/db-tsconfig";
 import { appSettingsTable } from "@workspace/db-tsconfig";
 import { requireAdmin } from "../lib/auth";
 import { logger } from "../lib/logger";
+import { saveAdminSettings } from "../lib/settingsStore";
 import {
   isEmptyPageContent,
   isPageSlug,
@@ -92,14 +93,7 @@ export function attachAdminMarketingPageRoutes(target: IRouter) {
       res.status(400).json({ error: err?.message || "Page content is too large" });
       return;
     }
-    const now = new Date();
-    await db
-      .insert(appSettingsTable)
-      .values({ key, value, updatedAt: now })
-      .onConflictDoUpdate({
-        target: appSettingsTable.key,
-        set: { value, updatedAt: now },
-      });
+    await saveAdminSettings([{ key, value }]);
     const page = await readPage(slug);
     logger.info({ slug, key, bytes: value.length }, "Saved marketing page content");
     res.setHeader("Cache-Control", NO_STORE);

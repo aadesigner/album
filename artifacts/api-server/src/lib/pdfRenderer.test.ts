@@ -188,6 +188,36 @@ describe("renderProjectPdf – page dimensions", () => {
     expect(data[i + 2]).toBeLessThan(230);
   }, 30_000);
 
+  it("keeps transparent design elements on the cover color", async () => {
+    const sharp = (await import("sharp")).default;
+    const name = `sticker-${Date.now()}.png`;
+    const file = path.join(TMP_DIR, name);
+    outputFiles.push(file);
+    await sharp({ create: { width: 40, height: 20, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .png().toFile(file);
+    const output = tmpPdf("sticker");
+    await renderProjectPdf({
+      pages: [{
+        role: "front_cover",
+        pageNumber: 0,
+        elements: [
+          { id: "bg", type: "background", x: 0, y: 0, w: 600, h: 800, rotation: 0, bgColor: "#A83442" },
+          { id: "stk", type: "image", x: 100, y: 100, w: 200, h: 200, rotation: 0, src: `/api/uploads/files/${name}`, objectFit: "contain", sticker: true },
+        ],
+      }],
+      bookWidthCm: 21,
+      bookHeightCm: 28,
+      uploadsDir: TMP_DIR,
+      outputPath: output,
+    });
+    const bytes = fs.readFileSync(output);
+    const jpeg = bytes.subarray(bytes.indexOf(Buffer.from([0xff, 0xd8])), bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) + 2);
+    const { data, info } = await sharp(jpeg).raw().toBuffer({ resolveWithObject: true });
+    const i = (Math.round((200 / 800) * info.height) * info.width + Math.round((200 / 600) * info.width)) * info.channels;
+    expect(data[i]).toBeGreaterThan(150);
+    expect(data[i + 1]).toBeLessThan(80);
+  }, 30_000);
+
   it("puts the back cover last even when its pageNumber collides with an inner page", async () => {
     const ordered = sortPrintPages([
       { role: "back_cover", pageNumber: 33 },

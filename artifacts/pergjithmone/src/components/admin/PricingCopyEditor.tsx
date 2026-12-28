@@ -156,6 +156,10 @@ export function PricingCopyEditor() {
   };
 
   const save = async () => {
+    if (!data) {
+      setError('Saved pricing text has not loaded yet. Refresh the page before saving.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {

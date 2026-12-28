@@ -8,6 +8,7 @@ import {
 } from '@/lib/marketingPages';
 import { PAGE_DEFAULTS } from '@/lib/marketingPages.defaults';
 import { usePageEditorOptional } from './PageEditorContext';
+import { readCachedPage } from '@/lib/publicContentCache';
 
 type PageFields = {
   slug: PageSlug;
@@ -36,10 +37,12 @@ export function PageContentProvider({ slug, children }: { slug: PageSlug; childr
     gcTime: 30 * 60_000,
   });
 
+  const cached = useMemo(() => readCachedPage<{ content?: unknown }>(slug), [slug]);
+
   const content = useMemo(() => {
     if (editor && editor.slug === slug) return editor.content;
-    return mergePageContent(PAGE_DEFAULTS[slug], data?.content);
-  }, [editor, slug, data]);
+    return mergePageContent(PAGE_DEFAULTS[slug], data ? data.content : cached?.content);
+  }, [editor, slug, data, cached]);
 
   const value = useMemo<PageFields>(() => ({
     slug,
